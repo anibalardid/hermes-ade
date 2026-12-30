@@ -1296,6 +1296,13 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     assert.equal(await summary.count(), 1)
     await page.keyboard.press('Meta+w')
     await page.keyboard.press('Meta+Shift+h')
+    await page.fill('#historyFilters [name=from]', '2099-01-01')
+    assert.equal(await page.locator('.history:visible').count(), 0)
+    await page.click('#historyFilters [type=reset]')
+    assert.ok(await page.locator('.history:visible').count())
+    await page.selectOption('#historyFilters [name=order]', 'asc')
+    await snap('history-dates')
+    await page.selectOption('#historyFilters [name=order]', 'desc')
     await page.fill('#historySearch', 'ade:missing')
     await page.press('#historySearch', 'Home')
     assert.deepEqual(await selection(), [0, 0])
@@ -2037,6 +2044,51 @@ db.commit()`,
       assert.equal((await api('state')).chats[chat.chat].connected, true)
     },
   )
+  await t.test('history orders by activity and includes the entire local end date', async (t) => {
+    const client = await browser.newPage({
+      viewport: { width: 390, height: 790 },
+      timezoneId: 'America/Los_Angeles',
+    })
+    t.after(() => client.close())
+    client.setDefaultTimeout(5000)
+    const state = await api('state')
+    const base = state.chats[interrupted.id]
+    state.layout.lang = 'es'
+    state.layout.project = p.id
+    state.chats = Object.fromEntries(
+      ['2026-05-03T07:00:00Z', '2026-05-03T06:59:59.999Z', '2026-05-02T07:00:00Z'].map((updated, i) => {
+        const id = `chat-${i}`
+        return [
+          id,
+          { ...base, id, project: p.id, updated, archived: false, state: i === 1 ? 'attention' : 'idle' },
+        ]
+      }),
+    )
+    state.layout.spaces[p.id].tabs = []
+    await client.route(endpoint.origin + '/v1', (route) => {
+      const { op } = route.request().postDataJSON()
+      return route.fulfill({ json: op === 'state' ? state : op === 'layout' ? ++state.revision : [] })
+    })
+    await client.addInitScript((key) => (window.adeKey = key), endpoint.key)
+    await client.goto(endpoint.origin)
+    await client.locator('#view article').waitFor()
+    await client.keyboard.press('Meta+Shift+h')
+    const rows = () =>
+      client
+        .locator('#historyRows [data-act=openChat]')
+        .evaluateAll((nodes) => nodes.map((n) => n.dataset.val))
+    const filters = client.locator('#historyFilters')
+    await filters.waitFor()
+    assert.deepEqual(await rows(), ['chat-0', 'chat-1', 'chat-2'])
+    await filters.locator('[name=order]').selectOption('asc')
+    await filters.locator('[name=from]').fill('2026-05-02')
+    await filters.locator('[name=to]').fill('2026-05-02')
+    assert.deepEqual(await rows(), ['chat-2', 'chat-1'])
+    if (process.env.ADE_SCREENSHOTS)
+      await client.screenshot({ path: join(process.env.ADE_SCREENSHOTS, 'history-mobile.png') })
+    await filters.locator('[type=reset]').click()
+    assert.deepEqual(await rows(), ['chat-2', 'chat-1', 'chat-0'])
+  })
   await t.test('dictation revises only the selection, keeps code and never sends a draft', async (t) => {
     const client = await browser.newPage({ viewport: { width: 390, height: 790 } })
     t.after(() => client.close())

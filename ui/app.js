@@ -52,6 +52,7 @@ let state,
   filters = {},
   archived = false,
   historyQuery = ''
+const historyFilters = { from: '', to: '', order: 'desc' }
 let pending = false,
   saving = false,
   conflict = false,
@@ -1683,7 +1684,32 @@ function inspector() {
     return
   }
   if (layout.panel === 'history') {
-    body.innerHTML = `<div class="bar"><input ${literal} id="historySearch" type="search" placeholder="${L('Search history', 'Buscar historial')}" value="${esc(historyQuery)}">${only('archived', L('Archived', 'Archivados'), 'archive')}${only('import', L('Import Hermes sessions', 'Importar sesiones de Hermes'), 'refresh-cw')}</div><div id="historyRows"></div>`
+    body.innerHTML = `<div class="bar"><input ${literal} id="historySearch" type="search" placeholder="${L('Search history', 'Buscar historial')}" value="${esc(historyQuery)}">${only('archived', L('Archived', 'Archivados'), 'archive')}${only('import', L('Import Hermes sessions', 'Importar sesiones de Hermes'), 'refresh-cw')}</div>
+    <form id="historyFilters">
+      ${input('from', L('From', 'Desde'), historyFilters.from, 'type="date"')}
+      ${input('to', L('To', 'Hasta'), historyFilters.to, 'type="date"')}
+      <div class="field-row">${select(
+        'order',
+        L('Last activity', 'Última actividad'),
+        [
+          ['desc', L('Newest first', 'Más recientes')],
+          ['asc', L('Oldest first', 'Más antiguos')],
+        ],
+        historyFilters.order,
+      )}
+      <button type="reset">${L('Clear dates', 'Borrar fechas')}</button></div>
+    </form><div id="historyRows"></div>`
+    const dates = $('#historyFilters')
+    dates.onsubmit = (e) => e.preventDefault()
+    dates.oninput = () => {
+      Object.assign(historyFilters, Object.fromEntries(new FormData(dates)))
+      historyRows()
+    }
+    dates.onreset = (e) => {
+      e.preventDefault()
+      dates.elements.from.value = dates.elements.to.value = ''
+      dates.oninput()
+    }
     $('#historySearch').oninput = (e) => {
       historyQuery = e.target.value
       historyRows()
@@ -1784,8 +1810,14 @@ function historyRows() {
   const rows = $('#historyRows')
   if (!rows || !project()) return
   const ids = related().map((p) => p.id)
-  const html = sessions()
+  const { from, to, order } = historyFilters
+  const start = from ? +new Date(`${from}T00:00`) : -Infinity
+  const end = to ? +new Date(`${to}T23:59:59.999`) : Infinity
+  const stamp = (c) => +new Date(c.updated ?? c.started)
+  const html = Object.values(state.chats)
     .filter((c) => ids.includes(c.project) && !!c.archived === archived)
+    .filter((c) => (!from && !to) || (stamp(c) >= start && stamp(c) <= end))
+    .sort((a, b) => (order === 'asc' ? 1 : -1) * (stamp(a) - stamp(b)))
     .map((c) => {
       const p = state.projects[c.project],
         open = layout.spaces[p.id]?.tabs.some((t) => t.chat === c.id)
@@ -1797,7 +1829,15 @@ function historyRows() {
     .join('')
   rows.innerHTML =
     `<h3>${archived ? L('Archived', 'Archivados') : L('Conversations', 'Conversaciones')}</h3>` +
-    (html || empty(L('No conversations', 'Sin conversaciones')))
+    (html ||
+      empty(
+        start > end
+          ? L(
+              'The end date must be on or after the start date.',
+              'La fecha final debe ser igual o posterior a la inicial.',
+            )
+          : L('No conversations', 'Sin conversaciones'),
+      ))
   filtered(rows, historyQuery, '.history')
   icons()
 }

@@ -79,7 +79,7 @@ Use the approved graphite surfaces, amber selection lines, compact typography an
 
 ## History, activity and alerts
 
-History aggregates one project and its subprojects. Each row shows the title, profile, directory or branch, start and last activity date/time, and open state. Support search, rename, archive, restore and reopen. Include external Hermes sessions when an exact directory and profile match is verifiable. Never rely on a directory basename or substring. Keep unavailable metadata visibly unknown.
+History aggregates one project and its subprojects. Each row shows the title, profile, directory or branch, start and last activity date/time, and open state. Filter by inclusive local dates and sort by last activity in either direction, newest first by default. Apply these controls to archived conversations as well. Support search, rename, archive, restore and reopen. Include external Hermes sessions when an exact directory and profile match is verifiable. Never rely on a directory basename or substring. Keep unavailable metadata visibly unknown.
 
 **Agent Activity / Actividad de agentes** lists one session per row across projects, with attention first. Show project, subproject, profile, host, summary and last activity. Combine text search with status, project, profile and host filters. Recompute counts and support resetting all filters.
 

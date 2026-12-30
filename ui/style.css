@@ -1179,6 +1179,25 @@ dialog .bar code {
   padding: 0 12px;
   color: var(--dim);
 }
+#historyFilters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 8px;
+  margin: 4px 1px 12px;
+}
+#historyFilters .field-row {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+#historyFilters label {
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#historyFilters input {
+  padding-inline: 6px;
+  font-variant-numeric: tabular-nums;
+}
 .history {
   padding: 9px 0;
   border-bottom: 1px solid var(--line);
