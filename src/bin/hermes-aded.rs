@@ -155,7 +155,7 @@ impl App {
                 let devices: Vec<_> = d["devices"].as_object().unwrap().values().collect();
                 Ok(
                     json!({"version":VERSION,"webApp":true,"seq":d["seq"],"projects":d["projects"],"layout":d["layout"],"revision":d["revision"],
-                    "chats":d["chats"],"promptQueue":true,"fileSearch":true,"toolReport":true,"projectBranches":true,"chatTools":true,"desktop":desktop,"mobile":self.mobile_url(&d),"devices":devices,"focus":focus}),
+                    "chats":d["chats"],"liveModels":true,"promptQueue":true,"fileSearch":true,"toolReport":true,"projectBranches":true,"chatTools":true,"desktop":desktop,"mobile":self.mobile_url(&d),"devices":devices,"focus":focus}),
                 )
             }
             "layout" => self.change(|d| {
@@ -299,11 +299,13 @@ impl App {
                 shell::request(self, &q)
             }
             "runCommand" | "proxyActivity" | "fileReferences" | "sessionUsage"
-            | "providerUsage" => {
+            | "providerUsage" | "modelOptions" => {
                 let chat = self.data.lock().unwrap()["chats"][field(&q, "id")?].clone();
                 let project = self.project(&chat)?;
                 if op == "sessionUsage" {
                     host::session_usage(&project, &chat, q["detail"] == true)
+                } else if op == "modelOptions" {
+                    gateway::model_options(&project, &chat)
                 } else if op == "providerUsage" {
                     gateway::provider_usage(&project, &chat)
                 } else if op == "fileReferences" {

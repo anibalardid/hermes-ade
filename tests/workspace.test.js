@@ -1116,6 +1116,35 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
       return data.layout.seen?.[chatId] === data.chats[chatId].updated
     })
     await page.getByRole('button', { name: 'second', exact: true }).waitFor()
+    let catalog
+    const modelRoute = async (route) => {
+      const q = route.request().postDataJSON()
+      if (q.op !== 'modelOptions') return route.fallback()
+      catalog = route
+    }
+    await page.route('**/v1', modelRoute)
+    try {
+      await click('model')
+      await until(() => catalog)
+      assert.equal(await field('provider').count(), 1)
+      const original = await field('provider').elementHandle()
+      await catalog.fulfill({
+        json: {
+          providers: [
+            { slug: 'cloud', name: 'Cloud', models: ['fast:latest'] },
+            { slug: 'xai-oauth', name: 'xAI Grok', models: ['grok-4.6'] },
+          ],
+        },
+      })
+      await field('provider').selectOption('xai-oauth')
+      assert.ok(await original.evaluate((el) => el.isConnected))
+      await field('model').selectOption('xai-oauth:grok-4.6')
+      assert.equal(await field('model').locator('option[value="cloud:fast:latest"]').count(), 0)
+      await snap('chat-grok')
+      await page.keyboard.press('Escape')
+    } finally {
+      await page.unroute('**/v1', modelRoute)
+    }
     assert.ok(await page.locator('#progress').isHidden())
     assert.equal(await page.locator('.assistant strong').textContent(), 'Done')
     assert.equal(

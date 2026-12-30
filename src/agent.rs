@@ -180,6 +180,17 @@ fn has_queue(c: &Value) -> bool {
         .is_some_and(|items| !items.is_empty())
 }
 
+fn advertised(c: &Value, q: &Value) -> bool {
+    c["options"].as_array().is_some_and(|opts| {
+        opts.iter().any(|o| {
+            o["id"] == q["config"]
+                && o["options"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|v| v["value"] == q["value"]))
+        })
+    })
+}
+
 fn ready(c: &Value) -> bool {
     c["connected"] == true
         && c["archived"] != true
@@ -830,6 +841,20 @@ pub fn request(app: &Shared, q: &Value, desktop: bool) -> Result<Value> {
         ensure!(active? == enable, "Hermes refused the permission change");
         return Ok(Value::Null);
     }
+    // A provider can be connected after ACP advertised its initial options.
+    // Verify new choices against this session outside the state lock.
+    let mut verified_sid = None;
+    if op == "configure" && q["config"] == "model" {
+        let c = app.data.lock().unwrap()["chats"][key].clone();
+        if !advertised(&c, q) {
+            let catalog = gateway::model_options(&app.project(&c)?, &c)?;
+            ensure!(
+                gateway::offered(&catalog, &q["value"]).is_some(),
+                "Unsupported model"
+            );
+            verified_sid = Some(c["sid"].clone());
+        }
+    }
     let mut next = None;
     let chat = app.change(|d| {
         ensure!(d["chats"][key].is_object(), "Unknown chat");
@@ -920,12 +945,7 @@ pub fn request(app: &Shared, q: &Value, desktop: bool) -> Result<Value> {
                         let k = field(q, "config")?;
                         ensure!(
                             matches!(k, "model" | "reasoning_effort")
-                                && c["options"].as_array().is_some_and(|opts| opts.iter().any(
-                                    |o| o["id"] == k
-                                        && o["options"].as_array().is_some_and(|a| a
-                                            .iter()
-                                            .any(|v| v["value"] == q["value"]))
-                                )),
+                                && (verified_sid.as_ref() == Some(&c["sid"]) || advertised(c, q)),
                             "Unsupported option"
                         );
                         ensure!(c["queued"][k].is_null(), "Change pending");

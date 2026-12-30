@@ -203,6 +203,8 @@ export async function api(op, args = {}) {
       removeWorktree: window.adeVersion && '/worktrees',
       sessionUsage: '/session-usage',
       providerUsage: '/provider-usage',
+      modelOptions: '/model-options',
+      sessionModel: '/session-model',
       fileReferences: '/file-references',
       runCommand: '/command',
       webStatus: '/web-status',

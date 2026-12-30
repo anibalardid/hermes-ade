@@ -107,7 +107,7 @@ pub fn rpc(p: &Value, profile: &str, method: &str, params: Value) -> Result<Valu
     }
 }
 
-pub fn shell_exec(p: &Value, chat: &Value, q: &Value) -> Result<Value> {
+fn require_idle(chat: &Value) -> Result<()> {
     ensure!(
         chat["connected"] == true
             && chat["archived"] != true
@@ -117,6 +117,11 @@ pub fn shell_exec(p: &Value, chat: &Value, q: &Value) -> Result<Value> {
             && !chat["outbox"].as_array().is_some_and(|a| !a.is_empty()),
         "Session unavailable"
     );
+    Ok(())
+}
+
+pub fn shell_exec(p: &Value, chat: &Value, q: &Value) -> Result<Value> {
+    require_idle(chat)?;
     let profile = field(chat, "profile")?;
     let command = field(q, "command")?;
     let sid = field(chat, "sid")?;
@@ -299,7 +304,7 @@ fn windows(provider: &Value) -> Vec<Value> {
     } else if let Some(models) = limit["models"].as_object() {
         for (model, reset) in models {
             rows.push(
-                json!({"provider":provider["name"],"label":model,"remaining":0,"reset":reset}),
+                json!({"provider":provider["name"],"label":model,"model":model,"remaining":0,"reset":reset}),
             );
         }
     }
@@ -329,6 +334,99 @@ pub fn inventory(providers: &[Value]) -> Value {
     )
 }
 
+pub fn model_options(p: &Value, chat: &Value) -> Result<Value> {
+    ensure!(chat["connected"] == true, "Reconnect first");
+    let catalog = rpc(
+        p,
+        field(chat, "profile")?,
+        "model.options",
+        json!({"session_id":field(chat,"sid")?, "explicit_only":true}),
+    )?;
+    let providers: Vec<_> = catalog["providers"]
+        .as_array()
+        .context("Missing catalog")?
+        .iter()
+        .filter(|r| r["authenticated"] != false)
+        .cloned()
+        .collect();
+    Ok(json!({"providers":inventory(&providers)}))
+}
+
+pub fn offered(catalog: &Value, value: &Value) -> Option<(String, String)> {
+    let id = value.as_str()?;
+    for provider in catalog["providers"].as_array()? {
+        let slug = provider["slug"].as_str()?;
+        if let Some(model) = id.strip_prefix(slug).and_then(|s| s.strip_prefix(':'))
+            && provider["models"].as_array()?.iter().any(|m| m == model)
+        {
+            return Some((slug.to_owned(), model.to_owned()));
+        }
+    }
+    None
+}
+
+// Older running services only accept their initial ACP choices. Until the next
+// restart use Hermes' session-scoped control, preserving its confirmation step.
+pub fn switch_model(p: &Value, chat: &Value, q: &Value) -> Result<Value> {
+    require_idle(chat)?;
+    let profile = field(chat, "profile")?;
+    let sid = field(chat, "sid")?;
+    let (provider, model) =
+        offered(&model_options(p, chat)?, &q["value"]).context("Unsupported model")?;
+    let snap = rpc(
+        p,
+        profile,
+        "session.resume",
+        json!({"session_id":sid,"omit_messages":true}),
+    )?;
+    ensure!(
+        snap["session_id"] == sid
+            && snap["info"]["cwd"] == p["root"]
+            && snap["running"] != true
+            && snap["revision"].is_u64()
+            && snap["execution_generation"].is_u64(),
+        "Session changed"
+    );
+    let mut payload = json!({"provider":provider,"model":model});
+    if let Some(confirm) = q["confirm"].as_str() {
+        ensure!(
+            snap["revision"] == q["revision"] && snap["execution_generation"] == q["generation"],
+            "Session changed"
+        );
+        payload["confirm"] = json!(confirm);
+    }
+    let result = rpc(
+        p,
+        profile,
+        "session.mutate",
+        json!({
+            "session_id":sid, "operation":"model", "payload":payload, "request_id":crate::id(),
+            "expected_revision":snap["revision"], "expected_generation":snap["execution_generation"]
+        }),
+    )?;
+    ensure!(result["session_id"] == sid, "Session changed");
+    if result["status"] == "confirmation_required" {
+        return Ok(
+            json!({"message":field(&result,"confirm_message")?, "confirm":field(&result,"confirm")?,
+            "revision":snap["revision"], "generation":snap["execution_generation"]}),
+        );
+    }
+    ensure!(result["revision"].is_u64(), "Switch refused");
+    Ok(json!({}))
+}
+
+#[test]
+fn catalog_checks_the_full_provider_and_model_id() {
+    let catalog = json!({"providers":[{"slug":"custom:local","models":["fast:latest"]},{"slug":"xai-oauth","models":["grok-4.6"]}]});
+    assert_eq!(
+        offered(&catalog, &json!("custom:local:fast:latest")),
+        Some(("custom:local".into(), "fast:latest".into()))
+    );
+    assert!(offered(&catalog, &json!("xai-oauth:grok-4.6")).is_some());
+    assert!(offered(&catalog, &json!("xai:grok-4.6")).is_none());
+    assert!(offered(&catalog, &json!("xai-oauth:fast:latest")).is_none());
+}
+
 pub fn provider_usage(p: &Value, chat: &Value) -> Result<Value> {
     let profile = field(chat, "profile")?;
     let sid = field(chat, "sid")?;
@@ -350,6 +448,9 @@ pub fn provider_usage(p: &Value, chat: &Value) -> Result<Value> {
             }
         }
         result["live"]["estimated"] = json!(info["usage"]["context_estimated"] == true);
+        if let Some(model) = info["usage"]["model"].as_str() {
+            result["live"]["model"] = json!(model);
+        }
     }
     // `picker_usage` only fetches on-demand windows, not the normal catalog.
     let mut providers = Vec::new();

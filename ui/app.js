@@ -1883,30 +1883,113 @@ function permissions() {
   mode.onchange = update
   update()
 }
-function modelPicker() {
+async function modelPicker() {
   const c = chat()
   if (!c) return
   const opts = (c.options || []).filter((o) => ['model', 'reasoning_effort'].includes(o.id))
-  form(
+  const model = opts.find((o) => o.id === 'model')
+  let approval
+  const el = form(
     L('Model and reasoning', 'Modelo y razonamiento'),
-    opts
-      .map((o) =>
-        select(
-          o.id,
-          o.id === 'model' ? L('Model', 'Modelo') : L('Reasoning', 'Razonamiento'),
-          o.options.map((v) => [v.value, v.name]),
-          o.currentValue,
-        ),
-      )
-      .join('') || empty(L('No options reported by Hermes.', 'Hermes no informó opciones.')),
+    (model ? select('provider', L('Provider', 'Proveedor'), []) : '') +
+      opts
+        .map((o) =>
+          select(
+            o.id,
+            o.id === 'model' ? L('Model', 'Modelo') : L('Reasoning', 'Razonamiento'),
+            o === model ? [] : o.options.map((v) => [v.value, v.name]),
+            o.currentValue,
+          ),
+        )
+        .join('') || empty(L('No options reported by Hermes.', 'Hermes no informó opciones.')),
     opts.length
       ? async (q) => {
-          for (const o of opts)
-            if (q[o.id] !== o.currentValue) await api('configure', { id: c.id, config: o.id, value: q[o.id] })
+          for (const o of opts) {
+            if (q[o.id] === o.currentValue) continue
+            if (
+              o === model &&
+              !state.liveModels &&
+              window.ipc &&
+              !o.options.some((v) => v.value === q.model)
+            ) {
+              if (c.state === 'working' || c.pending.length)
+                throw Error(
+                  L(
+                    'Wait for the turn to finish before using a new provider.',
+                    'Espera a que termine el turno para usar un proveedor nuevo.',
+                  ),
+                )
+              const result = await api('sessionModel', { id: c.id, value: q.model, ...approval })
+              if (result.confirm) {
+                const { message, ...challenge } = result
+                approval = challenge
+                $('[type=submit]', el).textContent = L('Confirm switch', 'Confirmar cambio')
+                throw Error(message)
+              }
+            } else await api('configure', { id: c.id, config: o.id, value: q[o.id] })
+          }
           await sync(true)
         }
       : null,
   )
+  if (!model) return
+  const { provider, model: field } = el.elements
+  const sessionsLabel = L('Session models', 'Modelos de la sesión')
+  function populate(providers) {
+    const selected = field.value || model.currentValue
+    const groups = new Map(
+      providers.map((p) => [
+        p.slug,
+        {
+          name: p.name,
+          models: p.models.map((m) => [`${p.slug}:${m}`, m]),
+        },
+      ]),
+    )
+    let active
+    for (const [slug, group] of groups) if (group.models.some(([key]) => key === selected)) active = slug
+    // ACP values use provider:model, but the model itself may contain colons.
+    for (const { value, name } of model.options) {
+      const split = value.indexOf(':')
+      const slug = split > 0 ? value.slice(0, split) : ''
+      if (providers.length && slug && (value !== selected || active !== undefined)) continue
+      if (!groups.has(slug)) {
+        const label = slug && name?.includes(' · ') ? name.split(' · ')[0] : slug
+        groups.set(slug, { name: label || sessionsLabel, models: [] })
+      }
+      groups.get(slug).models.push([value, slug ? value.slice(split + 1) : name])
+      if (value === selected) active = slug
+    }
+    if (selected && active === undefined) {
+      if (!groups.has('')) groups.set('', { name: sessionsLabel, models: [] })
+      groups.get('').models.push([selected, selected])
+      active = ''
+    }
+    provider.innerHTML = options(
+      [...groups].map(([id, group]) => [id, group.name]),
+      active,
+    )
+    provider.onchange = () => {
+      field.innerHTML = options(groups.get(provider.value)?.models || [], selected)
+    }
+    provider.onchange()
+  }
+  populate([])
+  if (!c.connected) return
+  el.onchange = () => {
+    approval = undefined
+    $('output', el).textContent = ''
+    $('[type=submit]', el).textContent = L('Save', 'Guardar')
+  }
+  try {
+    const result = await api('modelOptions', { id: c.id })
+    if (!el.isConnected || !modal.open) return
+    const providers = result.providers.filter((p) => p.models.length)
+    if (!providers.length) throw Error()
+    populate(providers)
+  } catch {
+    provider.title = L('Showing saved session models.', 'Se muestran los modelos guardados de la sesión.')
+  }
 }
 
 function panel(name) {

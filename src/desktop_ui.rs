@@ -263,6 +263,10 @@ async fn desktop_action(
         ensure!(project["host"].is_string(), "Project unavailable");
         if uri.path() == "/session-usage" {
             hermes_ade::host::session_usage(project, chat, q["detail"] == true)
+        } else if uri.path() == "/model-options" {
+            hermes_ade::gateway::model_options(project, chat)
+        } else if uri.path() == "/session-model" {
+            hermes_ade::gateway::switch_model(project, chat, &q)
         } else if uri.path() == "/provider-usage" {
             hermes_ade::gateway::provider_usage(project, chat)
         } else if uri.path() == "/file-references" {
@@ -345,6 +349,8 @@ pub fn serve(port: u16) -> Result<String> {
         .route("/worktrees", post(desktop_action))
         .route("/session-usage", post(desktop_action))
         .route("/provider-usage", post(desktop_action))
+        .route("/model-options", post(desktop_action))
+        .route("/session-model", post(desktop_action))
         .route("/file-references", post(desktop_action))
         .route("/command", post(desktop_action))
         .route("/web-status", post(desktop_action))
