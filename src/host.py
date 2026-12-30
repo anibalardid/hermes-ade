@@ -318,7 +318,9 @@ def handle(q):
         names = []
         models = {}
         for line in result.stdout.splitlines():
-            fields = line.strip().lstrip("◆◇*● ").split()
+            label = line.strip().lstrip("◆◇*● ")
+            # Hermes renders a display name as "Name (canonical-id)".
+            fields = re.sub(r"^.* \(([\w-]+)\)\s+", r"\1 ", label).split()
             if len(fields) >= 2 and fields[0] != "Profile" and fields[0].isascii() and fields[0][0].isalnum():
                 names.append(fields[0])
                 models[fields[0]] = fields[1]

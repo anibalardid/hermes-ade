@@ -87,6 +87,15 @@ The app icon source is [ui/hermes.svg](ui/hermes.svg). The macOS build creates t
 
 **SSH:** Use an existing OpenSSH alias or `user@host` with a trusted host key and noninteractive authentication. Test the destination in Terminal first. Enter the path on that machine. Use the absolute Hermes executable path if the noninteractive shell cannot find `hermes`. ACP and file operations run there. Gateway controls such as session YOLO require permission for SSH forwarding to the remote loopback gateway.
 
+### Agent profiles and voice
+
+On the Mac, open **Settings → Agent profiles** and choose a saved installation and profile. These controls require a Hermes launcher with `--print-runtime-command` and the profile and configuration APIs. Changes go directly to that host when you confirm them, even if you later cancel ADE preferences. A forwarding proxy can use different settings.
+
+- Create a profile without copying credentials, or change its display name while keeping its ID and chats. Hermes can still share logins from the default profile. Inherited credentials can only be removed from their owning profile. In **Model and reasoning**, choose a provider to see its models. This sets defaults for new sessions. The chat picker checks the session’s current provider catalog each time you open it.
+- **Providers and credentials** lists existing connections before the Hermes OAuth or key/token prompt. **Update** gives the new credential first priority. Test it before removing the previous one. Removing a credential may affect other profiles sharing it. ADE excludes the temporary terminal from pane snapshots.
+- **Personality and memory** lets you select a personality, edit instructions, switch memory features on or off and inspect the profile's local Markdown files. External memory stores are not included.
+- **Voice** offers provider-specific voices, models, languages and host devices. Choose **Custom** for an unlisted value. Click the speaker on a completed reply to send its text to that profile’s speech provider. This may incur charges. Stop interrupts playback; provider work already requested can continue. The composer uses device dictation and waits for you to send the draft.
+
 ### Usage and limits
 
 Click **Usage** below the chat composer. ADE reads the current session on the project host, checks the profile’s gateway and, for forwarded chats, looks up the same session on the configured Hermes proxy. Use **Refresh** to check again. You can keep working while those requests run.

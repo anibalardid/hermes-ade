@@ -37,6 +37,7 @@ import { composer } from './composer.js'
 import { dictation } from './dictation.js'
 import { usageBar, showUsage } from './usage.js'
 import { bindActivity, recoverActivity, turnActivity, waitingDetails } from './activity.js'
+import { setupProfiles, profileName, profileOptions, loadProfileNames } from './profiles.js'
 import { loadBranches, projectTree, setCollapsed } from './projects.js'
 import './style.css'
 
@@ -62,6 +63,7 @@ const project = () => state?.projects[layout.project]
 const space = (id = layout.project) => (layout.spaces[id] ??= { tabs: [], closed: [] })
 const current = () => project() && space().tabs.find((t) => t.id === space().active)
 const chat = () => state.chats[current()?.chat]
+const agentName = (c) => profileName(state.projects[c.project], c.profile)
 const projects = () => {
   const order = new Map((layout.projectOrder || []).map((id, i) => [id, i]))
   return Object.values(state.projects)
@@ -1039,7 +1041,7 @@ function addProject(group) {
   const profileField = select(
     'profile',
     L('Profile', 'Perfil'),
-    defaultInstall?.profiles || ['default'],
+    profileOptions(defaultInstall),
     defaultInstall?.profile,
   )
   const browse = state.desktop
@@ -1089,9 +1091,10 @@ function addProject(group) {
     status.textContent = L('Loading profiles…', 'Cargando perfiles…')
     $('output', el).textContent = ''
     try {
-      const { profiles } = await api('profiles', { host: host.value, exe: exe.value })
+      const found = await api('profiles', { host: host.value, exe: exe.value })
+      const { profiles } = found
       if (id !== request) return
-      profile.innerHTML = options(profiles, profile.value)
+      profile.innerHTML = options(profileOptions({ ...found, host: host.value }), profile.value)
       profile.disabled = submit.disabled = false
       status.className = 'added'
       status.textContent =
@@ -1113,7 +1116,7 @@ function addProject(group) {
       const chosen = installations[e.target.value]
       el.elements.host.value = chosen?.host || ''
       el.elements.exe.value = chosen?.exe || 'hermes'
-      el.elements.profile.innerHTML = options(chosen?.profiles || ['default'], chosen?.profile)
+      el.elements.profile.innerHTML = options(profileOptions(chosen), chosen?.profile)
       discover()
     }
   host.oninput = exe.oninput = reset
@@ -1194,19 +1197,31 @@ function removeWorktree(parent, { name, worktree, head }) {
 }
 async function projectSettings(id) {
   const p = state.projects[id]
-  const data = await api('profiles', { host: p.host, exe: p.exe })
   const el = form(
     L('Project settings', 'Ajustes del proyecto'),
     `<small>${esc(machine(p))} · ${esc(p.root)}</small>` +
       input('name', L('Name', 'Nombre'), p.name) +
       (p.parent ? '' : groupField(p.group)) +
-      select('profile', L('Default profile', 'Perfil predeterminado'), data.profiles, p.profile),
+      select('profile', L('Default profile', 'Perfil predeterminado'), profileOptions(p), p.profile),
     async (q) => {
       await api('projectSettings', { project: id, ...q, group: q.group || q.newGroup })
       await sync(true)
     },
   )
   setupGroup(el)
+  const field = el.elements.profile
+  try {
+    const data = await api('profiles', { host: p.host, exe: p.exe })
+    if (!el.isConnected || !modal.open) return
+    const ids = [...new Set([...data.profiles, field.value])]
+    field.innerHTML = options(profileOptions(p, ids), field.value)
+  } catch {
+    if (el.isConnected && modal.open)
+      $('output', el).textContent = L(
+        'Could not refresh profiles. Showing saved profiles.',
+        'No se pudieron actualizar los perfiles. Se muestran los guardados.',
+      )
+  }
 }
 function permissionModes() {
   const modes = [['profile', L('Profile default', 'Predeterminado del perfil')]]
@@ -1237,7 +1252,7 @@ function newChat(p = project(), worktreeOnly = false) {
         ${input('root', L('New worktree directory', 'Directorio del nuevo worktree'))}
         <small>${L('Git will create a separate directory. The current checkout stays unchanged.', 'Git creará otro directorio. La carpeta actual quedará intacta.')}</small>
       </fieldset>`) +
-      select('profile', L('Profile', 'Perfil'), p.profiles, p.profile) +
+      select('profile', L('Profile', 'Perfil'), profileOptions(p), p.profile) +
       (worktreeOnly ? '' : select('permission', L('Permissions', 'Permisos'), permissionModes(), 'profile')),
     async (q) => {
       if (q.existing) return openRef(p.id, q.existing, '', q.root, q.profile)
@@ -1379,7 +1394,7 @@ function showChat() {
   <div id="progress" role="status" aria-live="polite"></div>
   <div class="compose"><section id="requests"></section><section id="queue" aria-live="polite"></section>
   <small id="commandMode" hidden>${icon('terminal')}${L('Run command', 'Ejecutar comando')} · ${esc(machine(project()))} · ${esc(project().root)}</small>
- <div class="prompt-editor" data-placeholder="${L('Message', 'Mensaje para')} ${esc(c.profile)}…"></div>
+  <div class="prompt-editor" data-placeholder="${L('Message', 'Mensaje para')} ${esc(agentName(c))}…"></div>
  <footer id="controls">
    <div class="chat-settings"></div>
    <span id="voiceStatus" role="status"></span>
@@ -1387,6 +1402,12 @@ function showChat() {
    <div class="send-actions"></div>
  </footer></div><div id="usage"></div>`
   const editor = $('.prompt-editor')
+  if (state.desktop)
+    loadProfileNames(project(), () => {
+      if (!editor.isConnected) return
+      messages()
+      icons()
+    })
   microphone = dictation(editor, $('#dictate'), $('#voiceStatus'))
   bindActivity($('.transcript'), c.id)
   let history, index
@@ -1644,6 +1665,9 @@ function messages() {
     list = $('.transcript')
   if (!c || !list) return
   reconnect(c)
+  const editor = $('.prompt-editor')
+  editor.dataset.placeholder = `${L('Message', 'Mensaje para')} ${agentName(c)}…`
+  if (editor.childElementCount === 1) $('#prompt', editor).placeholder = editor.dataset.placeholder
   const bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80
   const follow = bottom || !list.dataset.loaded
   const expanded = $$('details[open]', list).map((d) => d.dataset.index)
@@ -1675,7 +1699,7 @@ function messages() {
   const html = transcript(c, list.remoteTurns, list.fileNames)
   if (list.dataset.stamp !== `${c.id}:${c.updated}:${html.length}` || list._html !== html) {
     list.innerHTML =
-      html || `<article>${icon('bot')}<h2>${esc(c.profile)}</h2><p>${esc(project().root)}</p></article>`
+      html || `<article>${icon('bot')}<h2>${esc(agentName(c))}</h2><p>${esc(project().root)}</p></article>`
     list._html = html
     list.dataset.stamp = `${c.id}:${c.updated}:${html.length}`
     for (const d of $$('details', list)) d.open = expanded.includes(d.dataset.index)
@@ -1723,7 +1747,7 @@ function messages() {
     !c.pending.length &&
     c.messages.at(-1)?.role === 'user'
   ) {
-    const context = [machine(project()), c.profile, model].filter(Boolean).join(' · ')
+    const context = [machine(project()), agentName(c), model].filter(Boolean).join(' · ')
     waitingDetails(line, c, phase, context, list, c.sid && canCheck && refreshActivity)
   } else {
     line.tick = null
@@ -1767,7 +1791,7 @@ async function toolReport(turn) {
     L('Hermes tools', 'Herramientas de Hermes'),
     `<section class="tool-report">
       <h3>${L('Gateway connection', 'Conexión al gateway')}</h3>
-      <p>Gateway: ${esc(gateway)} · ${L('Profile', 'Perfil')}: ${esc(profile)}</p>
+      <p>Gateway: ${esc(gateway)} · ${L('Profile', 'Perfil')}: ${esc(profileName(project(), profile))}</p>
       <p>${L(
         'If the gateway forwards messages to a remote agent, its provider, terminal and tools may differ. The proxy can omit tool calls.',
         'Si el gateway reenvía mensajes a un agente remoto, su proveedor, terminal y herramientas pueden ser distintos. El proxy puede omitir las llamadas a herramientas.',
@@ -1842,7 +1866,7 @@ function permissions() {
     )
   const el = form(
     title,
-    `<p>${L('Current mode', 'Modo actual')}: <strong>${permissionLabel(c)}</strong> · ${esc(c.profile)}</p>` +
+    `<p>${L('Current mode', 'Modo actual')}: <strong>${permissionLabel(c)}</strong> · ${esc(agentName(c))}</p>` +
       select(
         'permission',
         L('For this conversation', 'Para esta conversación'),
@@ -2110,7 +2134,7 @@ function lineDraft(line) {
       select(
         'id',
         L('Conversation', 'Conversación'),
-        chats.map((c) => [c.id, `${title(c)} · ${c.profile}`]),
+        chats.map((c) => [c.id, `${title(c)} · ${agentName(c)}`]),
       ) +
       `<label>${L('Comment', 'Comentario')}<textarea name="note" rows="3" required></textarea></label>`,
     ({ id, note }) => {
@@ -2153,7 +2177,7 @@ function historyRows() {
         open = layout.spaces[p.id]?.tabs.some((t) => t.chat === c.id)
       return `<div class="history" data-search="${esc(p.root)} ${sessionSearch(c)}">
    <div class="rail">${dot(c)}${btn('openChat', title(c), '', c.id, 'grow')}${only('rename', L('Rename', 'Renombrar'), 'pencil', c.id)}${only('archive', archived ? L('Restore', 'Restaurar') : L('Archive', 'Archivar'), archived ? 'rotate-ccw' : 'archive', c.id)}</div>
-   <small>${esc(p.name)} · ${esc(c.profile)} ${open ? L(' · Open', ' · Abierto') : ''}</small>
+   <small>${esc(p.name)} · ${esc(agentName(c))} ${open ? L(' · Open', ' · Abierto') : ''}</small>
    <small>${L('Started', 'Inicio')}: ${format(c.started)}</small><small>${L('Last activity', 'Última actividad')}: ${format(c.updated)}</small></div>`
     })
     .join('')
@@ -2188,7 +2212,7 @@ function showActivity() {
    'project',
    L('Project', 'Proyecto'),
    projects().map((p) => [p.id, p.name]),
- )}${filter('profile', L('Profile', 'Perfil'), values('profile'))}${filter('host', L('Host', 'Servidor'), values('host'))}${btn('reset', L('Reset', 'Limpiar'), 'rotate-ccw')}</form>
+ )}${filter('profile', L('Profile', 'Perfil'), profileOptions(project(), values('profile')))}${filter('host', L('Host', 'Servidor'), values('host'))}${btn('reset', L('Reset', 'Limpiar'), 'rotate-ccw')}</form>
  <div id="activityRows"></div></div>`
   $('#filters').onsubmit = (e) => e.preventDefault()
   $('#filters').oninput = (e) => {
@@ -2210,7 +2234,7 @@ function activityRows() {
       )
         return ''
       return `<button class="sessionRow" data-act="openChat" data-val="${esc(c.id)}" data-search="${sessionSearch(c)}"><span>${dot(c)}${esc(status()[c.state])}</span>
-   <span><strong>${esc(title(c))}</strong><small>${esc(p.name)} · ${esc(p.root)}</small></span><span>${esc(c.profile)}<small>${esc(machine(p))}</small></span><small>${format(c.updated)}</small></button>`
+   <span><strong>${esc(title(c))}</strong><small>${esc(p.name)} · ${esc(p.root)}</small></span><span>${esc(agentName(c))}<small>${esc(machine(p))}</small></span><small>${format(c.updated)}</small></button>`
     })
     .join('')
   const list = $('#activityRows')
@@ -2242,7 +2266,7 @@ function installation(index) {
       select(
         'profile',
         L('Default profile', 'Perfil predeterminado'),
-        saved?.profiles || ['default'],
+        profileOptions(saved),
         saved?.profile,
       ) +
       `<label class="check"><input name="preferred" type="checkbox" ${!list.length || index === 0 ? 'checked' : ''}>${L('Use for new projects', 'Usar en proyectos nuevos')}</label>` +
@@ -2292,7 +2316,7 @@ function installation(index) {
         throw Error(
           L('Configuration changed. Validate again.', 'La configuración cambió. Vuelve a validarla.'),
         )
-      el.elements.profile.innerHTML = options(found.profiles, q.profile)
+      el.elements.profile.innerHTML = options(profileOptions({ ...found, host: q.host }), q.profile)
       const result = await api('validate', {
         host: q.host,
         exe: found.exe,
@@ -2326,7 +2350,7 @@ function drawInstallations(el) {
     list
       .map(
         (i, n) =>
-          `<button type="button" data-act="installation" data-val="${n}">${icon(i.host ? 'server' : 'laptop')}<span><b>${esc(i.name)}</b> ${n === 0 ? L('· Default', '· Predeterminada') : ''}<small>${esc(machine(i))} · ${esc(i.profile)} · ${esc(i.model)}</small><code>${esc(i.exe)}</code></span>${icon('pencil')}</button>`,
+          `<button type="button" data-act="installation" data-val="${n}">${icon(i.host ? 'server' : 'laptop')}<span><b>${esc(i.name)}</b> ${n === 0 ? L('· Default', '· Predeterminada') : ''}<small>${esc(machine(i))} · ${esc(profileName(i, i.profile))} · ${esc(i.model)}</small><code>${esc(i.exe)}</code></span>${icon('pencil')}</button>`,
       )
       .join('') +
     btn(
@@ -2483,6 +2507,12 @@ function settings(initial = 'general') {
       'bot',
       `<p>${L('Installations for new projects. Existing projects keep their host and executable.', 'Instalaciones para proyectos nuevos. Los existentes conservan su equipo y ejecutable.')}</p><div id="installations"></div>`,
     ],
+    state.desktop && [
+      'profiles',
+      L('Agent profiles', 'Perfiles de agente'),
+      'server',
+      `<div id="profile-manager"></div>`,
+    ],
     [
       'terminal',
       'Terminal',
@@ -2587,6 +2617,12 @@ function settings(initial = 'general') {
   const nav = $('.pref-nav', el)
   const buttons = $$('button', nav)
   function show(id) {
+    if (id === 'profiles' && !$('#profile-manager', el).children.length) {
+      setupProfiles(el, layout.installations || [], projects(), async (p) => {
+        await api('projectSettings', { project: p.id, name: p.name, profile: p.profile, group: p.group })
+        await sync(true)
+      })
+    }
     if (id === 'devices' && el.loadNetwork && !$('#network', el).textContent) el.loadNetwork()
     for (const b of buttons) {
       const active = b.dataset.section === id
@@ -2603,6 +2639,13 @@ function settings(initial = 'general') {
     for (const b of buttons)
       b.dataset.search =
         $('#pref-' + b.dataset.section, el).textContent +
+        (b.dataset.section === 'profiles'
+          ? ' Hermes OAuth API token TTS STT ' +
+            L(
+              'voice model provider memory personality reasoning',
+              'voz modelo proveedor memoria personalidad esfuerzo',
+            )
+          : '') +
         (b.dataset.section === 'devices' ? ' Tailscale Tailnet QR URL PWA' : '')
     filtered(nav, searchBox.value, 'button')
     show(buttons.find((b) => !b.hidden)?.dataset.section)

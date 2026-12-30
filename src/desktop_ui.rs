@@ -232,8 +232,16 @@ async fn desktop_action(
     let command = uri.path() == "/command";
     let worktrees = uri.path() == "/worktrees";
     let result = tokio::task::spawn_blocking(move || -> Result<Value> {
+        if uri.path() == "/profile-settings"
+            && matches!(q["action"].as_str(), Some("poll" | "stop"))
+        {
+            return hermes_ade::profiles::manage(&Value::Null, &q);
+        }
         let state: Value =
             serde_json::from_slice(&std::fs::read(hermes_ade::home()?.join("state.json"))?)?;
+        if uri.path() == "/profile-settings" {
+            return hermes_ade::profiles::manage(&state, &q);
+        }
         if worktrees && q["op"] == "removeWorktree" {
             return hermes_ade::host::remove_worktree(&state, &q);
         }
@@ -261,7 +269,9 @@ async fn desktop_action(
         let chat = &state["chats"][id];
         let project = &state["projects"][hermes_ade::host::field(chat, "project")?];
         ensure!(project["host"].is_string(), "Project unavailable");
-        if uri.path() == "/session-usage" {
+        if uri.path() == "/speak" {
+            hermes_ade::profiles::speak(project, chat, &q)
+        } else if uri.path() == "/session-usage" {
             hermes_ade::host::session_usage(project, chat, q["detail"] == true)
         } else if uri.path() == "/model-options" {
             hermes_ade::gateway::model_options(project, chat)
@@ -345,8 +355,10 @@ pub fn serve(port: u16) -> Result<String> {
     let router = hermes_ade::ui()
         .route("/v1", post(forward))
         .route("/activity", post(desktop_action))
+        .route("/profile-settings", post(desktop_action))
         .route("/git-review", post(desktop_action))
         .route("/worktrees", post(desktop_action))
+        .route("/speak", post(desktop_action))
         .route("/session-usage", post(desktop_action))
         .route("/provider-usage", post(desktop_action))
         .route("/model-options", post(desktop_action))

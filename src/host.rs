@@ -144,7 +144,7 @@ pub fn session_usage(project: &Value, chat: &Value, detail: bool) -> Result<Valu
     Ok(data)
 }
 
-fn python(host: &str, script: &str, request: &Value) -> Result<Value> {
+pub(crate) fn python(host: &str, script: &str, request: &Value) -> Result<Value> {
     let mut child = command(host, "/", &["python3", "-I", "-c", script])?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

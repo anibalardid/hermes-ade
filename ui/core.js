@@ -55,6 +55,7 @@ import {
   Clock,
   ListPlus,
   Mic,
+  Volume2,
   Wrench,
   Trash2,
 } from 'lucide'
@@ -118,6 +119,7 @@ export const icons = () =>
       Clock,
       ListPlus,
       Mic,
+      Volume2,
       Wrench,
       Trash2,
     },
@@ -197,10 +199,12 @@ export async function api(op, args = {}) {
     window.ipc &&
     {
       proxyActivity: '/activity',
+      profileSettings: '/profile-settings',
       git: '/git-review',
       branches: window.adeVersion && '/worktrees',
       openWorktree: window.adeVersion && '/worktrees',
       removeWorktree: window.adeVersion && '/worktrees',
+      speak: '/speak',
       sessionUsage: '/session-usage',
       providerUsage: '/provider-usage',
       modelOptions: '/model-options',

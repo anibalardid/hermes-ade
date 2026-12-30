@@ -206,6 +206,7 @@ exec /bin/sh -c "$3"
     await assert.rejects(mobile('pair', { code, name: 'duplicate' }), /expired/)
     const s = await mobile('state', {}, token)
     assert.equal(s.desktop, false)
+    await assert.rejects(mobile('profileSettings', { action: 'list' }, token), /unavailable/)
     await assert.rejects(mobile('directories', { root: home }, token), /unavailable/)
     await assert.rejects(mobile('shutdown', { confirmed: true }, token), /unavailable/)
     assert.ok(!JSON.stringify(s).includes(token))
@@ -220,6 +221,7 @@ exec /bin/sh -c "$3"
     fake,
     `#!/bin/sh
 if [ "$1" = profile ]; then echo 'default  test  running';exit;fi
+if [ "$3" = auth ]; then echo 'Test login'; read -r answer; test "$answer" = "ok"; exit; fi
 if [ "$1" = --version ]; then echo 'Hermes Agent v1.0.8';exit;fi
 if [ "$4" = --check ]; then echo 'Hermes ACP check OK';exit;fi
 if [ "$3" != acp ]; then exit 1;fi
@@ -303,6 +305,153 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     await page.setViewportSize({ width: 1360, height: 840 })
     await submit()
     await until(async () => (await api('state')).layout.installations?.length === 1)
+  })
+  await t.test('profile settings, separate voice providers and temporary credential prompt', async () => {
+    const url = endpoint.origin + '/v1'
+    const values = {
+      'model.default': 'fast',
+      'model.provider': 'cloud',
+      'agent.reasoning_effort': 'medium',
+      'display.personality': '',
+      'agent.coding_instructions': '',
+      'agent.system_prompt': '',
+      'memory.memory_enabled': true,
+      'memory.user_profile_enabled': true,
+      'tts.provider': 'edge',
+      'tts.edge.voice': 'en-US-AriaNeural',
+      'tts.openai.voice': 'nova',
+      'tts.xai.voice_id': 'eve',
+      'tts.xai.language': 'es',
+      'stt.provider': 'local',
+      'stt.enabled': true,
+      'stt.language': 'en',
+      'stt.streaming': false,
+    }
+    let saved, creation
+    await page.route(url, (route) => {
+      const q = route.request().postDataJSON()
+      if (q.op !== 'profileSettings' || ['connect', 'poll', 'stop'].includes(q.action))
+        return route.continue()
+      if (q.action === 'list')
+        return route.fulfill({
+          json: {
+            profiles: [
+              { id: 'default', name: 'Studio', model: 'fast', provider: 'cloud' },
+              { id: 'hermes-robot', name: '' },
+            ],
+          },
+        })
+      if (q.action === 'read')
+        return route.fulfill({
+          json: {
+            values,
+            version: 'v1',
+            providers: ['cloud', 'xai-oauth'],
+            oauth: ['cloud', 'xai-oauth'],
+            models: { cloud: ['fast'], 'xai-oauth': ['grok-4.6', 'grok-test'] },
+            labels: { 'xai-oauth': 'xAI Grok' },
+            connections: [{ provider: 'cloud', id: 'fixture', method: 'oauth', removable: true }],
+            efforts: ['low', 'medium', 'high'],
+            personalities: { focused: 'Short replies' },
+            files: ['SOUL.md'],
+            choices: { tts: ['edge', 'openai', 'xai'], stt: ['local'] },
+          },
+        })
+      if (q.action === 'file') return route.fulfill({ json: { text: 'Instructions <em>' } })
+      if (q.action === 'create') {
+        creation = route
+        return
+      }
+      saved = q
+      return route.fulfill({ json: {} })
+    })
+    try {
+      await click('settings')
+      await section('profiles')
+      const open = async (name) => page.click(`[data-profile=${name}]`)
+      await field('profileId').waitFor()
+      assert.deepEqual(await field('profileId').locator('option').allTextContents(), [
+        'Studio',
+        'Hermes Robot',
+      ])
+      for (const width of [1440, 768, 390]) {
+        await page.setViewportSize({ width, height: 844 })
+        assert.ok(await page.locator('.pref-body').evaluate((el) => el.scrollWidth <= el.clientWidth))
+        await snap(`profiles-${width}`)
+      }
+      await open('voice')
+      await field('tts.provider').selectOption('xai')
+      assert.equal(await field('tts.xai.language').inputValue(), 'es')
+      await field('tts.xai.voice_id').selectOption('__custom__')
+      await page.locator('[data-custom]').fill('my-voice')
+      await field('tts.provider').selectOption('openai')
+      await field('tts.openai.voice').selectOption('echo')
+      await field('stt.language').selectOption('es')
+      await snap('voice')
+      await submit()
+      await field('profileId').waitFor()
+      assert.deepEqual(saved.changes, {
+        'tts.provider': 'openai',
+        'tts.openai.voice': 'echo',
+        'stt.language': 'es',
+      })
+      assert.equal(saved.version, 'v1')
+      await page.setViewportSize({ width: 1360, height: 840 })
+      await open('agent')
+      await field('display.personality').selectOption('focused')
+      await page.click('[data-file="SOUL.md"]')
+      await page.getByText('Instructions <em>').waitFor()
+      await snap('agent')
+      await page.keyboard.press('Escape')
+      await open('model')
+      await field('model.provider').selectOption('xai-oauth')
+      assert.equal(await field('model.default').locator('option[value=fast]').count(), 0)
+      await field('model.default').selectOption('grok-4.6')
+      await field('agent.reasoning_effort').selectOption('high')
+      await snap('profile-model')
+      await submit()
+      await field('profileId').waitFor()
+      assert.deepEqual(saved.changes, {
+        'agent.reasoning_effort': 'high',
+        'model.provider': 'xai-oauth',
+        'model.default': 'grok-4.6',
+      })
+      await open('connect')
+      await page.locator('[data-remove-credential]').waitFor()
+      await snap('profile-providers')
+      await page.click('[data-update]')
+      assert.equal(await field('model.provider').inputValue(), 'cloud')
+      await page.click('[data-remove-credential]')
+      await page.keyboard.press('Escape')
+      assert.equal(saved.action, 'save')
+      await page.click('[data-remove-credential]')
+      await submit()
+      await until(() => saved.action === 'remove')
+      assert.equal(saved.credential, 'fixture')
+      assert.equal(saved.confirmed, true)
+      assert.equal(await field('method').inputValue(), 'oauth')
+      await submit()
+      await page.locator('.auth-terminal .xterm').waitFor()
+      await page.keyboard.type('ok')
+      await page.keyboard.press('Enter')
+      await page.getByText(/Connected. You can close/).waitFor()
+      await page.keyboard.press('Escape')
+      await field('profileId').waitFor()
+      await open('create')
+      await field('name').fill('astra')
+      await submit()
+      await until(() => creation)
+      assert.equal(await page.locator('dialog [type=submit]').isDisabled(), true)
+      await page.getByText('Creating profile…').waitFor()
+      await snap('creating-profile')
+      await creation.fulfill({ json: {} })
+      await field('profileId').waitFor()
+      await page.keyboard.press('Escape')
+      await page.locator('dialog[open]').waitFor({ state: 'detached' })
+    } finally {
+      await page.unroute(url)
+      await page.setViewportSize({ width: 1360, height: 840 })
+    }
   })
   await t.test('menu bar recovery and macOS notification permission states', async () => {
     await page.evaluate(() => {

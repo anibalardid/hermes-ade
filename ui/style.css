@@ -1722,6 +1722,118 @@ dialog canvas {
   display: grid;
   gap: 6px;
 }
+#profile-manager,
+.profile-list,
+.voice-session,
+.voice-tts,
+.voice-stt {
+  display: grid;
+  gap: 14px;
+}
+#profile-manager :is(label, select),
+.profile-editor :is(label, select, input, div),
+.model-providers,
+.profile-actions span {
+  min-width: 0;
+}
+.profile-editor select,
+.model-providers select {
+  width: 100%;
+}
+.connections > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.connections span {
+  flex: 1 1 155px;
+  overflow-wrap: anywhere;
+}
+.connections small {
+  display: block;
+  margin-top: 4px;
+}
+.connections button {
+  background: var(--line);
+}
+.connections button:hover {
+  background: var(--border);
+}
+#profile-manager [role='status']:empty,
+.profile-editor :empty:is(.voice-tts, .voice-stt, .personality) {
+  display: none;
+}
+.profile-actions button {
+  width: 100%;
+  padding: 14px 6px;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  gap: 12px;
+  white-space: normal;
+}
+.profile-actions span {
+  flex: 1;
+  line-height: 1.5;
+}
+.profile-actions small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+dialog:has(.profile-editor) {
+  width: min(580px, 94vw);
+}
+dialog:has(.auth-terminal) {
+  width: min(700px, 94vw);
+}
+.auth-terminal {
+  background: black;
+  overflow-x: auto;
+  padding: 8px;
+}
+.profile-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.profile-files button {
+  background: var(--line);
+}
+.profile-files button:hover {
+  background: var(--border);
+}
+.profile-text,
+.personality {
+  white-space: pre-wrap;
+  max-height: 32dvh;
+  overflow: auto;
+  background: var(--bg);
+  padding: 12px;
+  line-height: 1.5;
+}
+.profile-editor summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.profile-editor textarea {
+  resize: vertical;
+  color: var(--fg);
+}
+.profile-editor footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--raised);
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 640px) {
+  .profile-actions button {
+    padding-block: 8px;
+  }
+}
 #installations button {
   justify-content: flex-start;
   text-align: left;
@@ -2232,17 +2344,23 @@ summary {
 #progress details div:first-of-type {
   color: var(--dim);
 }
-#progress:not(:has(details))::before {
+button.primary[aria-busy='true']:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+#progress:not(:has(details))::before,
+button.primary[aria-busy='true']::before {
   content: '';
   width: 12px;
   height: 12px;
   flex: none;
-  border: 2px solid var(--amber);
+  border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
 }
 @media (prefers-reduced-motion: no-preference) {
-  #progress::before {
+  #progress::before,
+  button.primary[aria-busy='true']::before {
     animation: spin 1s linear infinite;
   }
 }

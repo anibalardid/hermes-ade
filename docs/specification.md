@@ -50,6 +50,10 @@ Show startup progress and a retry action on failure. Reopening a hidden or minim
 
 In **Settings → Hermes**, manage named installations, verify the host executable, discover profiles and check ACP for the selected profile without a model request. Display the version, resolved path, profiles and reported model. Apply changes to the pending settings form; save them for new projects only when the user saves Settings. Cancel or Escape in a detail view returns to the parent with its other edits intact.
 
+**Settings → Agent profiles** targets saved installations on desktop. Create isolated profiles, change display names without moving directories, and delegate OAuth and key entry to a temporary Hermes prompt without terminal snapshots. Save only edited model, effort, personality, instruction, memory and voice settings against the version that was read. Open local profile documents read-only. Use the profile's speech provider only on explicit playback of a saved assistant reply.
+
+Show friendly agent names while routing by installation and profile ID. List configured connections without exposing keys or account labels. Confirm removal against the selected credential ID and leave inherited entries under their owner's control. Filter model choices by provider and voice presets by speech backend. Preserve custom IDs and saved device names.
+
 Use private, versioned requests authenticated independently for each client. Treat mobile pairing as granting control equivalent to an interactive shell. Desktop-only pairing and revocation, short-lived single-use invitations, explicit device names, private HTTPS through Tailscale Serve, and restrictive tailnet access rules are required. Never publish through Funnel. Phones communicate only with the desktop. Revoke new requests immediately and preserve other devices. Do not copy SSH keys or model credentials into UI storage. Never expose workspace APIs to browser tabs or rendered messages.
 
 ### First implementation contract

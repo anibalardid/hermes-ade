@@ -235,6 +235,12 @@ impl App {
                 Ok(Value::Null)
             }),
             "profiles" => host::profiles(&q),
+            "profileSettings" if desktop => {
+                let d = self.data.lock().unwrap();
+                let scope = json!({"projects":d["projects"],"layout":{"installations":d["layout"]["installations"]}});
+                drop(d);
+                hermes_ade::profiles::manage(&scope, &q)
+            }
             "validate" | "directories" if desktop => {
                 host::run(q["host"].as_str().unwrap_or(""), &q)
             }
@@ -299,10 +305,12 @@ impl App {
                 shell::request(self, &q)
             }
             "runCommand" | "proxyActivity" | "fileReferences" | "sessionUsage"
-            | "providerUsage" | "modelOptions" => {
+            | "providerUsage" | "modelOptions" | "speak" => {
                 let chat = self.data.lock().unwrap()["chats"][field(&q, "id")?].clone();
                 let project = self.project(&chat)?;
-                if op == "sessionUsage" {
+                if op == "speak" {
+                    hermes_ade::profiles::speak(&project, &chat, &q)
+                } else if op == "sessionUsage" {
                     host::session_usage(&project, &chat, q["detail"] == true)
                 } else if op == "modelOptions" {
                     gateway::model_options(&project, &chat)

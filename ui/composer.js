@@ -3,7 +3,6 @@ import { $, $$, L, esc, literal } from './core.js'
 // Only the saved draft and the outgoing message contain Markdown fences.
 // Each code field owns its content independently of the surrounding prose.
 export function composer(root, initial, changed) {
-  const placeholder = root.dataset.placeholder
   const fields = () => $$('textarea', root)
   const last = () => $('#prompt', root)
 
@@ -54,7 +53,9 @@ export function composer(root, initial, changed) {
     const tail = root.lastElementChild
     tail.id = 'prompt'
     tail.placeholder =
-      root.childElementCount === 1 ? placeholder : L('Continue writing…', 'Continúa escribiendo…')
+      root.childElementCount === 1
+        ? root.dataset.placeholder
+        : L('Continue writing…', 'Continúa escribiendo…')
     fields().forEach(size)
   }
   function read() {

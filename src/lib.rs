@@ -9,6 +9,7 @@ use std::{
 pub const VERSION: u64 = 1;
 pub mod gateway;
 pub mod host;
+pub mod profiles;
 pub const ALERTS_HELPER: &str = "Contents/Helpers/Hermes ADE Alerts.app/Contents/MacOS/alerts";
 
 // Both the mobile service and the desktop ship a complete UI. Each serves
@@ -16,7 +17,7 @@ pub const ALERTS_HELPER: &str = "Contents/Helpers/Hermes ADE Alerts.app/Contents
 pub fn ui<S: Clone + Send + Sync + 'static>() -> axum::Router<S> {
     use axum::{Router, response::Html, routing::get};
     Router::new()
-        .route("/",get(||async{([("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src https: http:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"),("referrer-policy","no-referrer"),("cache-control","no-store")],Html(include_str!("../ui/index.html")))}))
+        .route("/",get(||async{([("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data:; frame-src https: http:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"),("referrer-policy","no-referrer"),("cache-control","no-store")],Html(include_str!("../ui/index.html")))}))
         .route("/app.js",get(||async{([("content-type","text/javascript"),("cache-control","no-store")],include_str!("../dist/app.js"))}))
         .route("/app.css",get(||async{([("content-type","text/css"),("cache-control","no-store")],include_str!("../dist/app.css"))}))
         .route("/hermes.svg",get(||async{([("content-type","image/svg+xml")],include_str!("../ui/hermes.svg"))}))
