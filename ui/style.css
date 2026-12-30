@@ -962,6 +962,23 @@ dialog .bar code {
   flex: 1;
   color: var(--fg);
 }
+.recent a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  color: var(--amber);
+}
+.recent a svg {
+  width: 13px;
+}
+.commit-message {
+  display: block;
+  resize: vertical;
+  font-size: 13px;
+  min-height: 52px;
+  margin-bottom: 4px;
+}
 .stats {
   font-size: 12px;
   font-variant-numeric: tabular-nums;

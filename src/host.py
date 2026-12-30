@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -93,6 +94,21 @@ def repository(root):
     return dict(branch=branch, head=head, remote=remote, target=target)
 
 
+def commit_base(url):
+    # Only public forge URL shapes. Never forward Git userinfo, query or raw remotes.
+    match = re.fullmatch(r"(?:git@|ssh://git@|https?://(?:[^/@\s]+@)?)"
+                         r"(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)[:/]"
+                         r"([\w.-]+(?:/[\w.-]+)+?)(?:\.git)?/?", url.strip())
+    if not match:
+        return ""
+    host, path = match.groups()
+    path = path.removesuffix(".git")
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return ""
+    route = {"gitlab.com": "-/commit", "bitbucket.org": "commits"}.get(host, "commit")
+    return f"https://{host}/{path}/{route}/"
+
+
 def review(root, files, repo):
     by_path = {item["path"]: item for item in files}
     for area, flags in (("work", []), ("index", ["--cached"])):
@@ -106,8 +122,16 @@ def review(root, files, repo):
                 by_path[path][area + "Stats"] = [int(added), int(removed)]
     if not repo["head"]:
         return []
-    log = git(root, "log", "-10", "--format=%h%x00%s", "--", ".")
-    return [line.split("\0", 1) for line in log.split("\n") if "\0" in line]
+    log = git(root, "log", "-10", "--format=%H%x00%s", "--", ".")
+    remote = repo["remote"] or "origin"
+    url = git(root, "remote", "get-url", "--", remote, allowed=(0, 2, 128))
+    base = commit_base(url)
+    rows = []
+    for line in log.split("\n"):
+        if "\0" in line:
+            sha, subject = line.split("\0", 1)
+            rows.append([sha[:8], subject, base + sha if base else ""])
+    return rows
 
 
 def source_control(root, q):

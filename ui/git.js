@@ -121,23 +121,38 @@ export async function git(body, p, openDiff, refresh, space, save) {
     )
   }
   const filter = L('Filter changes', 'Filtrar cambios')
+  const draftKey = repo.branch ? `branch:${repo.branch}` : `head:${repo.head}`
+  const drafts = (space.commitDrafts ??= {})
+  const messageLabel = L('Commit message', 'Mensaje del commit')
   const mode = space.flatChanges ? L('Tree view', 'Vista de árbol') : L('List view', 'Vista de lista')
   body.innerHTML = `<div class="bar">${icon('git-branch')}<strong class="clip" title="${esc(branch)}">${esc(branch)}</strong>
     <button class="only" data-git="mode" title="${mode}" aria-label="${mode}">${icon(space.flatChanges ? 'folder-tree' : 'list')}</button>
     ${btn('worktree', L('New worktree and branch', 'Nuevo worktree y rama'), 'plus', '', 'only')}
     ${btn('refresh', L('Refresh', 'Actualizar'), 'refresh-cw', '', 'only')}</div>
     ${repo.remote ? `<div class="destination clip" title="${esc(destination)}">${icon('arrow-up')} ${esc(destination)}</div>` : ''}
+    <textarea class="commit-message" ${literal} rows="2" maxlength="4096" placeholder="${messageLabel}" aria-label="${messageLabel}">${esc(drafts[draftKey] || '')}</textarea>
     <div class="git-actions">${action('commit', 'Commit', commitDisabled)}${action('push', 'Push', pushDisabled)}</div>
     ${files.length ? `<input class="search" type="search" ${literal} aria-label="${filter}" placeholder="${filter}">` : ''}
     <div class="changes">${groups()}</div>
     ${
       recent?.length
         ? `<details class="recent" open><summary>${L('Recent commits', 'Commits recientes')}</summary>
-    ${recent.map(([id, subject]) => `<div title="${esc(subject)}">${icon('git-commit-horizontal')}<span class="clip">${esc(subject)}</span><code>${esc(id)}</code></div>`).join('')}</details>`
+    ${recent
+      .map(([id, subject, url]) => {
+        const hash = `<code>${esc(id)}</code>`
+        return `<div title="${esc(subject)}">${icon('git-commit-horizontal')}<span class="clip">${esc(subject)}</span>${url?.startsWith('https://') ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${L('Open commit', 'Abrir commit')} ${esc(id)}">${hash}${icon('external-link')}</a>` : hash}</div>`
+      })
+      .join('')}</details>`
         : ''
     }`
   icons()
   const input = $('.search', body)
+  const draft = $('.commit-message', body)
+  draft.oninput = () => {
+    if (draft.value) drafts[draftKey] = draft.value
+    else delete drafts[draftKey]
+    save(150)
+  }
   function highlight(path, staged) {
     for (const row of $$('.change', body))
       row.classList.toggle(
@@ -187,7 +202,7 @@ export async function git(body, p, openDiff, refresh, space, save) {
       op === 'discard'
         ? `<p class="removed">${L('Unstaged edits to this file will be lost permanently.', 'Se perderán definitivamente los cambios sin preparar de este archivo.')}</p>`
         : op === 'commit'
-          ? `<label>${L('Commit message', 'Mensaje del commit')}<textarea ${literal} name="message" maxlength="4096" rows="3" required></textarea></label>`
+          ? `<label>${messageLabel}<textarea ${literal} name="message" maxlength="4096" rows="3" required>${esc(draft.value)}</textarea></label>`
           : ''
     const dialog = form(
       `${L('Confirm', 'Confirmar')}: ${label}`,
@@ -202,12 +217,23 @@ export async function git(body, p, openDiff, refresh, space, save) {
           paths,
           confirmed: true,
         })
+        if (op === 'commit') {
+          delete drafts[draftKey]
+          save()
+        }
         refresh()
         notice(`${label} · ${L('Done', 'Listo')}`)
       },
       label,
     )
-    $('textarea', dialog)?.focus()
+    const message = $('textarea', dialog)
+    if (message) {
+      message.oninput = () => {
+        draft.value = message.value
+        draft.oninput()
+      }
+      message.focus()
+    }
   }
 }
 
