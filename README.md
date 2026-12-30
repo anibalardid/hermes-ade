@@ -155,7 +155,7 @@ The phone uses the desktop’s layout and processes. Concurrent changes to a lay
 npx playwright install chromium
 npm test
 cargo test
-python3 -B -m unittest discover -s tests -p 'test_proxy_activity.py'
+python3 -B -W error::ResourceWarning -m unittest discover -s tests -p 'test_*.py'
 ```
 
 The suite creates temporary projects and a temporary service, runs real Git and shell operations, and uses a deterministic ACP peer for approvals. `ADE_REAL_HERMES=1 npm test` also creates an empty session in the local default Hermes profile, reads its options, lists sessions and reconnects after a service restart. It sends no prompts to a provider.
