@@ -22,11 +22,7 @@ function total(row) {
 }
 
 function counters(c, data, live) {
-  if (
-    data?.session &&
-    (total(data.session) || data.session.api_call_count || data.session.actual_cost_usd != null)
-  )
-    return data.session
+  if (data?.session && (recorded(data.session) || data.session.actual_cost_usd != null)) return data.session
   if (live?.total)
     return {
       total: live.total,
@@ -93,6 +89,9 @@ const meter = (name, value) =>
   `<progress aria-label="${esc(name)}" value="${Math.min(100, Math.max(0, value))}" max="100"></progress>`
 const hint = (text) => `<p class="muted">${esc(text)}</p>`
 
+const recorded = (r) =>
+  r && (total(r) || r.api_call_count || r.actual_cost_usd > 0 || r.estimated_cost_usd > 0)
+
 function details(c, data, live) {
   const r = counters(c, data, live)
   const used = c.usage?.used ?? live?.context_used
@@ -100,8 +99,11 @@ function details(c, data, live) {
   const context = L('Context window', 'Ventana de contexto')
   const percent = max > 0 && Number.isFinite(used) ? (used * 100) / max : null
   const cost = r.actual_cost_usd ?? r.estimated_cost_usd
-  const model =
-    data?.session?.model || c.options?.find((o) => o.id === 'model')?.currentValue || c.models?.currentModelId
+  const model = recorded(data?.session)
+    ? [data.session.billing_provider, data.session.model].filter(Boolean).join(' · ')
+    : live?.total && live.model
+  const models = data?.models?.filter(recorded)
+  const children = data?.children?.filter(recorded)
   const read = r.cache_read_tokens
   const prompt = r.input_tokens + read + (r.cache_write_tokens ?? 0)
   const hit = !r.total && prompt > 0 ? (100 * read) / prompt : live?.cache_hit_pct
@@ -125,9 +127,9 @@ function details(c, data, live) {
     </section>
     ${data?.proxyUnavailable ? hint(L('Proxy unavailable. Only host counters are shown.', 'Proxy no disponible. Solo se muestran datos del equipo.')) : ''}
     ${hint(L('A dash means no data. Estimates may exclude subscription fees.', 'Una raya indica que falta el dato. Las estimaciones pueden excluir el costo de suscripciones.'))}
-    ${data?.models?.length ? `<h3>${L('Usage by model', 'Uso por modelo')}</h3>${data.models.map(usageRow).join('')}` : ''}
-    ${line(L('Subagents', 'Subagentes'), number(data?.children?.length))}
-    ${data?.children?.map(usageRow).join('') || ''}
+    ${models?.length ? `<h3>${L('Usage by model', 'Uso por modelo')}</h3>${models.map(usageRow).join('')}` : ''}
+    ${line(L('Subagents', 'Subagentes'), number(children?.length))}
+    ${children?.map(usageRow).join('') || ''}
     ${data?.partial ? hint(L('Only recent subagents are listed.', 'Solo se muestran los subagentes recientes.')) : ''}`
 }
 
@@ -142,27 +144,32 @@ function usageRow(row) {
   )
 }
 
-function catalog(c, providers, remote) {
+function limits(data, providers) {
   const groups = new Map()
-  function add(p) {
-    if (!groups.has(p.slug)) groups.set(p.slug, { name: p.name, models: new Set(), windows: new Map() })
-    const group = groups.get(p.slug)
-    for (const m of p.models) group.models.add(m)
-    for (const w of p.windows) {
-      if (w.reset && Date.parse(w.reset) <= Date.now()) continue
-      group.windows.set(`${w.account}:${w.label}`, w)
+  const inventory = data?.source === 'proxy' ? data.providers || [] : providers || []
+  for (const row of [data?.session, ...(data?.models || []), ...(data?.children || [])]) {
+    if (!row?.model || !recorded(row)) continue
+    const matches = inventory.filter(
+      (p) => p.models.includes(row.model) || row.model.startsWith(`${p.slug}:`),
+    )
+    const slug = row.billing_provider || (new Set(matches.map((p) => p.slug)).size === 1 && matches[0].slug)
+    if (!slug) continue
+    const model = row.model.startsWith(`${slug}:`) ? row.model.slice(slug.length + 1) : row.model
+    if (!groups.has(slug))
+      groups.set(slug, { name: slug, models: new Set(), windows: new Map(), inferred: true })
+    const group = groups.get(slug)
+    if (row.billing_provider || row.model.startsWith(`${slug}:`)) group.inferred = false
+    group.models.add(model)
+    for (const p of inventory.filter((p) => p.slug === slug)) {
+      group.name = p.name
+      for (const w of p.windows) {
+        if (w.reset && Date.parse(w.reset) <= Date.now()) continue
+        if (w.model && w.model !== model) continue
+        group.windows.set(`${w.account}:${w.label}`, w)
+      }
     }
   }
-  for (const p of providers || []) add(p)
-  if (!remote) {
-    for (const { value } of c.options?.find((o) => o.id === 'model')?.options || []) {
-      if (typeof value !== 'string') continue
-      const i = value.indexOf(':')
-      if (i > 0)
-        add({ slug: value.slice(0, i), name: value.slice(0, i), models: [value.slice(i + 1)], windows: [] })
-    }
-  }
-  return Array.from(groups.values(), ({ name, models, windows }) => {
+  return Array.from(groups.values(), ({ name, models, windows, inferred }) => {
     const rows = Array.from(windows.values(), (w) => {
       const title = [w.account && `#${w.account}`, w.label || L('Account', 'Cuenta')]
         .filter(Boolean)
@@ -175,16 +182,14 @@ function catalog(c, providers, remote) {
           : '')
       )
     }).join('')
-    const count = models.size === 1 ? L('1 model', '1 modelo') : `${models.size} ${L('models', 'modelos')}`
-    const list = Array.from(models, (m) => `<li>${esc(m)}</li>`).join('')
-    const title = list
-      ? `<details><summary>${esc(name)} <small>${count}</small></summary><ul>${list}</ul></details>`
-      : line(name, L('No models listed', 'Sin modelos informados'))
-    return `<section class="provider">${title}${rows || hint(L('No quota reported', 'Sin cuota informada'))}</section>`
+    const source = inferred
+      ? hint(L('Matched by model ID in the catalog.', 'Coincidencia por ID de modelo en el catálogo.'))
+      : ''
+    return `<section class="provider">${line(name, [...models].join(', '))}${source}${rows || line(L('Remaining quota', 'Cuota disponible'), '—')}</section>`
   }).join('')
 }
 
-export function showUsage(c, bar) {
+export function showUsage(c, bar, profile) {
   const el = form(
     label(),
     `<section class="usage-report"></section><footer>
@@ -194,12 +199,10 @@ export function showUsage(c, bar) {
     refresh = $('footer button', el),
     status = $('footer small', el)
   function draw() {
-    const remote = catalog(c, bar.data?.providers, true)
+    const windows = limits(bar.data, bar.providers)
     body.innerHTML =
-      details(c, bar.data, bar.live) +
-      `<h3>${L('Profile limits', 'Límites del perfil')}</h3>` +
-      (catalog(c, bar.providers, false) || hint(L('No providers reported.', 'Sin proveedores informados.'))) +
-      (remote ? `<h3>${L('Proxy providers', 'Proveedores del proxy')}</h3>${remote}` : '')
+      details({ ...c, profile }, bar.data, bar.live) +
+      (windows ? `<h3>${L('Provider limits', 'Límites del proveedor')}</h3>${windows}` : '')
     if (bar.isConnected) summary(bar, c)
   }
   async function load() {

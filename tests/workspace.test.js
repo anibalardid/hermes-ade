@@ -1650,7 +1650,7 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
             json: {
               source: 'proxy',
               session: {
-                model: 'cloud:fast',
+                model: 'fast',
                 input_tokens: 100,
                 output_tokens: 40,
                 reasoning_tokens: 15,
@@ -1659,8 +1659,30 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
                 actual_cost_usd: 0,
                 estimated_cost_usd: 1,
               },
-              children: [{ model: 'helper', input_tokens: 4, output_tokens: 5 }],
-              providers: [{ slug: 'local', name: 'Local', models: ['small'], windows: [] }],
+              children: [
+                { model: 'helper', input_tokens: 4, output_tokens: 5 },
+                { model: 'Unused', input_tokens: 0, output_tokens: 0 },
+              ],
+              providers: [
+                {
+                  slug: 'local',
+                  name: 'Local',
+                  models: ['small'],
+                  windows: [{ label: 'Unused', remaining: 42 }],
+                },
+                {
+                  slug: 'cloud',
+                  name: 'Cloud',
+                  models: ['fast', 'long:<em>'],
+                  windows: fail
+                    ? []
+                    : [
+                        { account: 1, label: 'Weekly', remaining: 72.5 },
+                        { model: 'long:<em>', label: 'Unrelated', remaining: 0 },
+                        { label: 'Expired', remaining: 0, reset: '2001-01-01' },
+                      ],
+                },
+              ],
             },
           })
         if (op !== 'providerUsage') return route.continue()
@@ -1674,7 +1696,7 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
                 slug: 'cloud',
                 models: ['fast', 'long:<em>'],
                 windows: [
-                  { account: 1, label: 'Weekly', remaining: 72.5 },
+                  { account: 1, label: 'Other host', remaining: 82.5 },
                   { label: 'Expired', remaining: 0, reset: '2001-01-01' },
                 ],
               },
@@ -1694,14 +1716,13 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
           'helper',
           '9 tokens',
           '72,5%',
-          'Sin cuota informada',
+          'Weekly',
+          'Coincidencia por ID',
         ])
           assert.ok(text.includes(expected), expected)
-        assert.doesNotMatch(text, /Expired/)
+        assert.doesNotMatch(text, /Expired|Unused|Unrelated|Other host|long:|small|Sin cuota informada/)
         assert.equal(await report.locator('progress').first().getAttribute('value'), '25')
         await snap('usage')
-        await report.locator('summary').first().click()
-        await report.getByText('long:<em>', { exact: true }).waitFor()
         for (const width of [768, 390, 320]) {
           await page.setViewportSize({ width, height: 780 })
           assert.ok(await report.evaluate((el) => el.scrollWidth <= el.clientWidth))
@@ -1711,6 +1732,7 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
         await page.locator('dialog footer button').click()
         await page.getByText('Faltan datos de Hermes.').waitFor()
         assert.doesNotMatch(await report.textContent(), /Weekly/)
+        assert.match(await report.textContent(), /Cloudfast.*Cuota disponible—/s)
         assert.match(await report.textContent(), /650/)
       } finally {
         await page.keyboard.press('Escape')

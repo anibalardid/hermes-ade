@@ -2668,21 +2668,6 @@ dialog form:has(.usage-report) {
   border-top: 1px solid var(--border);
   padding: 8px 0;
 }
-.provider summary {
-  font-weight: 500;
-  padding: 6px 0;
-  cursor: pointer;
-}
-.provider small {
-  float: right;
-  font-size: inherit;
-}
-.provider ul {
-  padding: 0 0 0 18px;
-  max-height: 170px;
-  overflow: auto;
-  line-height: 1.8;
-}
 .provider p {
   margin-bottom: 2px;
 }

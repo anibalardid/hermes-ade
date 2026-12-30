@@ -3045,7 +3045,7 @@ function dispatch(action, value) {
     case 'model':
       return modelPicker()
     case 'quotas':
-      return showUsage(chat(), $('#usage'))
+      return showUsage(chat(), $('#usage'), agentName(chat()))
     case 'toolReport':
       return toolReport(value)
     case 'permissions':
