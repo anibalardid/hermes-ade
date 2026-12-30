@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#141517" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Hermes ADE" />
+    <title>Hermes ADE</title>
+    <link rel="icon" href="/hermes.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <style>
+      @font-face {
+        font-family: 'Hermes Symbols';
+        src: url('/symbols.woff2') format('woff2');
+        unicode-range: U+E000-F8FF, U+F0000-FFFFD, U+100000-10FFFD;
+      }
+    </style>
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body autocorrect="off" autocapitalize="off" spellcheck="false">
+    <div id="workspace" class="no-left no-right">
+      <aside id="projects"></aside>
+      <div id="leftGrip" class="grip"></div>
+      <main>
+        <header id="header"></header>
+        <nav id="tabs"></nav>
+        <section id="view"></section>
+      </main>
+      <div id="rightGrip" class="grip"></div>
+      <aside id="inspector"></aside>
+    </div>
+    <dialog id="modal"></dialog>
+    <div id="notice" role="status" hidden></div>
+  </body>
+</html>

@@ -1,0 +1,161 @@
+name: Bug report
+description: Something is broken in Hermes ADE. Fill every required field or the report cannot be reproduced.
+title: "[bug] "
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. This template is long on purpose: the app runs
+        agents, terminals and file edits on your machine, and a bug is almost never
+        reproducible without the exact host, version and setup.
+
+        Before submitting:
+
+        - Search open and closed issues, and read the limits table at the end of
+          `README.md`. Some behaviours are documented choices.
+        - Restart the background service once (`Service → Restart background service`)
+          if the problem looks like stale UI or a dead shell. Save your work first.
+        - Remove secrets. The `key` in `~/.hermes-ade/endpoint.json`, device tokens,
+          `GATEWAY_PROXY_KEY`, provider keys, conversation text and file contents
+          never belong in an issue.
+
+        Security problems go to `SECURITY.md`, never to a public issue.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: One or two paragraphs. The symptom, not the theory.
+      placeholder: I switched project while a turn was streaming and the transcript jumped to the top, then the composer stopped accepting input.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered, starting from a cold launch. Include the exact clicks, the text you typed and the project type. Say "once" or "every time" and roughly how often.
+      placeholder: |
+        1. Open Hermes ADE, project "api" (local), profile default.
+        2. Press ⌘T, choose Chat, send "run the tests and fix them".
+        3. While the turn streams, click the "web" project in the sidebar.
+        4. Click back to "api".
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: Expected and actual
+      description: What you expected to happen, and what happened instead. Paste the exact error text if there is one.
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and hardware
+      description: Output of `sw_vers` plus the Mac model. Add the screen size when the bug is layout related.
+      placeholder: "macOS 15.2 (24C101), MacBook Pro 14-inch, Apple M2 Pro, 1512x982 points"
+    validations:
+      required: true
+
+  - type: input
+    id: ade-version
+    attributes:
+      label: Hermes ADE version
+      description: From `About Hermes ADE`. If you built from source, paste the commit (`git rev-parse --short HEAD`) instead of "latest".
+      placeholder: "0.1.1, commit 4f2a91c"
+    validations:
+      required: true
+
+  - type: input
+    id: hermes-version
+    attributes:
+      label: Hermes Agent version and profile
+      description: Output of `hermes --version` on the project host, the profile in use, and the result of `hermes -p <profile> acp --check`.
+      placeholder: "hermes 1.0.8, profile default, acp check ok"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-type
+    attributes:
+      label: Install type
+      description: Where the project and Hermes actually run.
+      options:
+        - Local Hermes on this Mac
+        - SSH host
+        - Both local and SSH projects
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: launch-method
+    attributes:
+      label: How the app was launched
+      description: This changes whether you are running the bundle or a debug build.
+      options:
+        - /Applications link to a local build
+        - open "Hermes ADE.app" inside the repository
+        - npm start (debug desktop)
+        - Other, explained below
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Pick the closest one. It routes the issue, it does not limit the report.
+      options:
+        - Chat or agent turn
+        - Approvals or permissions
+        - Queue or resume after reconnect
+        - Files or editor
+        - Git view or Git actions
+        - Terminal
+        - Sidebar, tabs or layout
+        - Settings, themes or shortcuts
+        - Menu bar or notifications
+        - Mobile access or pairing
+        - SSH host
+        - Service lifecycle (start, stop, restart, crash)
+        - Build, signing or installation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshot, recording or log
+      description: Drag the files in here. A visible bug without evidence is usually closed as unverifiable. For service problems, paste the last lines of `~/.hermes-ade/daemon.log` with secrets removed. If the bug is not visible and produces no log, write "not visible" and explain what you observed instead.
+      placeholder: Drag an image or a .mov here, or paste the log tail.
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Workarounds you tried, related issues, whether it started after an upgrade, whether a paired phone was connected, or what a screenshot cannot show.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched open and closed issues for the same symptom.
+          required: true
+        - label: I removed the endpoint key, device tokens, API keys, conversation text and file contents from this report and its attachments.
+          required: true
+        - label: I am running the latest build, or I said which commit I am on.
+          required: true
+        - label: I tried `Service → Restart background service` when the symptom involved stale UI, a dead shell or a stuck chat.
+          required: false

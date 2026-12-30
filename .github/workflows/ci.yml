@@ -1,0 +1,37 @@
+name: macOS checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      - run: npx prettier --check 'ui/**/*.{js,css,html}' tests/workspace.test.js
+      - run: cargo fmt --check
+      - run: npm run build
+      - run: cargo test --locked
+      - run: python3 -B -m unittest discover -s tests -p 'test_proxy_activity.py'
+      - run: cargo build --locked --bins
+      - run: npx playwright install chromium webkit
+      - name: Chromium
+        run: node --test tests/workspace.test.js
+      - name: WebKit
+        run: ADE_WEBKIT=1 node --test tests/workspace.test.js
+      - name: Build and verify the local app bundle
+        run: npm run bundle

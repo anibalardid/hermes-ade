@@ -1,0 +1,25 @@
+/target/
+/node_modules/
+/dist/
+/.taste-skill/
+/.atl/
+.env
+.env.*
+!.env.example
+.hermes-ade/
+endpoint.json
+/state.json
+/state.new
+/endpoint.new
+/service.lock
+/panes/
+daemon.log
+*.pem
+*.key
+*.p12
+.npmrc
+.DS_Store
+__pycache__/
+*.pyc
+/Hermes ADE.app/
+/.ade-build-*/

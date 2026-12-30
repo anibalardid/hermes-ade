@@ -1,0 +1,36 @@
+{
+  "name": "hermes-ade",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "description": "macOS workspace for Hermes Agent: chats, terminals, files and Git for local and SSH projects",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anibalardid/hermes-ade.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "esbuild ui/app.js --bundle --minify --target=safari17 --outfile=dist/app.js",
+    "start": "npm run build && cargo build --bins && cargo run --bin hermes-ade",
+    "bundle": "npm run build && cargo build --locked --release --bins && node macos/bundle.mjs",
+    "pretest": "npm run build && cargo build --bins --quiet",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "highlight.js": "^11.11.1",
+    "lucide": "^0.577.0",
+    "markdown-it": "^14.1.0",
+    "qrcode": "^1.5.4",
+    "tlds": "^1.261.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0",
+    "playwright": "^1.58.0",
+    "prettier": "^3.10.3"
+  }
+}

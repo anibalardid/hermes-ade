@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Hermes ADE</title>
+  <style>
+    body {
+      background: #141517;
+      color: #e9e8e5;
+      display: grid;
+      place-items: center;
+      height: 100vh;
+      margin: 0;
+      font:
+        15px/1.55 -apple-system,
+        sans-serif;
+    }
+    main {
+      text-align: center;
+      max-width: 470px;
+      padding: 24px;
+      overflow-wrap: anywhere;
+    }
+    svg {
+      width: 116px;
+      height: 116px;
+    }
+    h1 {
+      font-size: 36px;
+      letter-spacing: -1px;
+      margin: 0;
+    }
+    span {
+      color: #ffbd66;
+    }
+    p {
+      color: #b8b9bf;
+    }
+    button {
+      background: #ffbd66;
+      color: #141517;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 6px;
+      font: inherit;
+      font-weight: 600;
+    }
+  </style>
+  <main>
+    {{icon}}
+    <h1>Hermes <span>ADE</span></h1>
+    <p id="message">{{message}}</p>
+    <button {{retry}} onclick="window.ipc.postMessage('start')">Start service</button>
+  </main>
+  <script>
+    const es = navigator.language.startsWith('es')
+    const text = document.querySelector('p')
+    if (!text.textContent)
+      text.textContent = es ? 'Conectando con el servicio…' : 'Connecting to the background service…'
+    else if (text.textContent === 'stopped')
+      text.textContent = es ? 'El servicio está detenido.' : 'The background service is stopped.'
+    else
+      text.textContent =
+        (es ? 'No se pudo iniciar el servicio. ' : 'Service could not start. ') + text.textContent
+    if (es) document.querySelector('button').textContent = 'Iniciar servicio'
+  </script>
+</html>

@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/anibalardid/hermes-ade/security/advisories/new
+    about: Report privately. Never open a public issue for a vulnerability.
+  - name: Requirements, build and known limits
+    url: https://github.com/anibalardid/hermes-ade/blob/main/README.md
+    about: Read this before reporting a missing feature or an installation failure.
+  - name: What the app is supposed to do
+    url: https://github.com/anibalardid/hermes-ade/blob/main/docs/specification.md
+    about: The behaviour contract. If the app differs from it, that is a bug report.
+  - name: Hermes Agent itself
+    url: https://github.com/NousResearch/hermes-agent/issues
+    about: ACP, profiles, providers and gateway problems belong upstream.

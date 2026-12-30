@@ -1,0 +1,25 @@
+[package]
+name = "hermes-ade"
+version = "0.1.1"
+edition = "2024"
+default-run = "hermes-ade"
+description = "macOS workspace for Hermes Agent: chats, terminals, files and Git for local and SSH projects"
+license = "MIT"
+repository = "https://github.com/anibalardid/hermes-ade"
+readme = "README.md"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+portable-pty = "0.9"
+tungstenite = "0.28"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync"] }
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = "0.17"
+rfd = { version = "0.15", default-features = false }
+tao = "0.34"
+tray-icon = { version = "0.21", default-features = false }
+wry = "0.53"

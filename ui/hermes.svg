@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#686973"/><stop offset=".35" stop-color="#303036"/><stop offset="1" stop-color="#08090d"/>
+    </linearGradient>
+    <radialGradient id="surface" cx=".44" cy="-.12" r="1.12">
+      <stop stop-color="#414149"/><stop offset=".55" stop-color="#232329"/><stop offset="1" stop-color="#101115"/>
+    </radialGradient>
+    <linearGradient id="gold" x1=".12" y1="0" x2=".7" y2="1">
+      <stop stop-color="#fff2b4"/><stop offset=".33" stop-color="#ffcd6b"/>
+      <stop offset=".72" stop-color="#ffab38"/><stop offset="1" stop-color="#f0831e"/>
+    </linearGradient>
+    <linearGradient id="bridge" x2="1" y2=".2">
+      <stop stop-color="#d47416"/><stop offset=".4" stop-color="#ffb536"/><stop offset="1" stop-color="#ffe28b"/>
+    </linearGradient>
+    <path id="tile" d="M512 100C696 100 788 100 856 168S924 328 924 512 924 788 856 856 696 924 512 924 236 924 168 856 100 696 100 512 100 236 168 168 328 100 512 100Z"/>
+    <g id="wing">
+      <path fill="url(#gold)" d="M168 281Q166 271 177 274L406 338Q455 352 455 404V771Q455 784 444 776L366 720Q350 708 350 685V435L265 411Q194 391 168 281Z"/>
+      <path fill="#fff4bf" d="M169 278Q167 271 177 274L406 338Q454 352 455 402Q448 355 402 344Z"/>
+      <path fill="url(#gold)" d="M211 426L318 456V543L293 536Q237 521 211 426ZM259 553L318 570V648Q276 626 259 553Z"/>
+      <path fill="#ffdd89" d="M350 435L364 448V683Q364 703 377 715L455 771Q455 784 444 776L366 720Q350 708 350 685Z" opacity=".49"/>
+    </g>
+    <g id="mark">
+      <use xlink:href="#wing"/>
+      <use xlink:href="#wing" transform="translate(1024 0) scale(-1 1)"/>
+      <path fill="url(#bridge)" d="M455 468H569V564H455Z"/>
+      <path fill="#ffe69b" d="M455 468H569V474H455Z"/>
+    </g>
+    <filter id="shade" x="-.2" y="-.2" width="1.4" height="1.5">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="13"/>
+    </filter>
+  </defs>
+  <use xlink:href="#tile" transform="translate(0 10)" filter="url(#shade)" opacity=".32"/>
+  <use xlink:href="#tile" fill="url(#edge)"/>
+  <use xlink:href="#tile" transform="translate(6 6) scale(.98828)" fill="url(#surface)"/>
+  <use xlink:href="#mark" transform="translate(0 18)" filter="url(#shade)" opacity=".8"/>
+  <use xlink:href="#mark" transform="translate(0 7)" opacity=".36"/>
+  <use xlink:href="#mark"/>
+</svg>

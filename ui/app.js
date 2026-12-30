@@ -1,0 +1,2718 @@
+import {
+  $,
+  $$,
+  api,
+  esc,
+  icons,
+  icon,
+  btn,
+  copyField,
+  wireCopy,
+  input,
+  literal,
+  select,
+  options,
+  form,
+  modal,
+  back,
+  L,
+  language,
+  format,
+  uid,
+  safe,
+  notice,
+  confirmAction,
+  filtered,
+  hasKey,
+  pair,
+  installHelp,
+} from './core.js'
+import { terminal, startShell, detach, leaves, replacePane, terminalFont } from './terminal.js'
+import { editor, files, markdown, toolBlock } from './files.js'
+import { browser } from './browser.js'
+import { applyTheme, setupThemes, themePicker } from './themes.js'
+import { deviceFields, setupDevices, updateDevices } from './devices.js'
+import { git, showDiff } from './git.js'
+import { composer } from './composer.js'
+import { dictation } from './dictation.js'
+import { usageBar, showUsage } from './usage.js'
+import { bindActivity, recoverActivity, turnActivity, waitingDetails } from './activity.js'
+import { loadBranches, projectTree, setCollapsed } from './projects.js'
+import './style.css'
+
+const view = $('#view'),
+  left = $('#projects'),
+  right = $('#inspector'),
+  workspace = $('#workspace')
+const small = matchMedia('(max-width: 820px)')
+let state,
+  layout,
+  drawer = '',
+  activity = false,
+  filters = {},
+  archived = false,
+  historyQuery = ''
+let pending = false,
+  saving = false,
+  conflict = false,
+  saveTimer,
+  fetching = false
+const project = () => state?.projects[layout.project]
+const space = () => (layout.spaces[layout.project] ??= { tabs: [], closed: [] })
+const current = () => project() && space().tabs.find((t) => t.id === space().active)
+const chat = () => state.chats[current()?.chat]
+const projects = () => {
+  const order = new Map((layout.projectOrder || []).map((id, i) => [id, i]))
+  return Object.values(state.projects).sort(
+    (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
+  )
+}
+const sessions = () =>
+  Object.values(state.chats).sort(
+    (a, b) =>
+      Number(b.state === 'attention') - Number(a.state === 'attention') ||
+      new Date(b.updated) - new Date(a.updated),
+  )
+const unread = (c) =>
+  !c.archived &&
+  c.state === 'completed' &&
+  (!c.stopReason || c.stopReason === 'end_turn') &&
+  c.updated > (layout.seen?.[c.id] || 0)
+function markRead(c) {
+  if (c && unread(c)) {
+    layout.seen ??= {}
+    layout.seen[c.id] = c.updated
+    save()
+  }
+}
+const title = (c) => c?.title || L('New chat', 'Nuevo chat')
+const sessionId = (c) => `ade:${c.id}`
+const sessionSearch = (c) => esc(`${sessionId(c)} ${c.sid || ''}`)
+const machine = (p) => p.host || L('This Mac', 'Este Mac')
+const status = () => ({
+  idle: L('Idle', 'Inactivo'),
+  working: L('Working', 'En curso'),
+  attention: L('Needs attention', 'Requiere atención'),
+  completed: L('Completed', 'Finalizado'),
+})
+const types = () => ({
+  chat: [L('Agent chat', 'Chat de agente'), 'bot'],
+  terminal: ['Terminal', 'terminal'],
+  file: [L('File', 'Archivo'), 'file'],
+  browser: [L('Browser', 'Navegador'), 'globe'],
+})
+const panels = () => ({ files: L('Files', 'Archivos'), git: 'Git', history: L('History', 'Historial') })
+const dot = (c) => `<span class="dot ${esc(c.state)}" title="${esc(status()[c.state])}"></span>`
+const empty = (text) => `<p class="empty">${esc(text)}</p>`
+const only = (action, label, glyph, value) => btn(action, label, glyph, value, 'only')
+
+function save(delay = 0) {
+  pending = true
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(flush, delay)
+}
+function flush() {
+  if (!saving && pending && !conflict) saving = writeLayout()
+  return saving
+}
+async function writeLayout() {
+  try {
+    while (pending) {
+      pending = false
+      // A state poll can replace the object while this write is in flight.
+      const revision = await api('layout', { revision: state.revision, layout })
+      state.revision = revision
+    }
+  } catch (e) {
+    conflict = true
+    const bar = document.createElement('div')
+    bar.className = 'failure'
+    bar.textContent =
+      L(
+        'Layout not saved. Copy any drafts before reloading. ',
+        'Diseño sin guardar. Copia los borradores antes de recargar. ',
+      ) + e.message
+    bar.appendChild(document.createElement('button')).textContent = L('Reload', 'Recargar')
+    $('button', bar).onclick = () => location.reload()
+    document.body.append(bar)
+  } finally {
+    saving = false
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flush()
+})
+window.adeExit = async (action) => {
+  const exit = () => window.ipc?.postMessage(`saved:${action}`)
+  await flush()
+  if (conflict)
+    return confirmAction(
+      L('Discard unsaved changes?', '¿Descartar cambios sin guardar?'),
+      L(
+        'The workspace could not be saved. Copy your drafts first.',
+        'No se pudo guardar el espacio de trabajo. Copia antes tus borradores.',
+      ),
+      exit,
+      L('Discard', 'Descartar'),
+    )
+  exit()
+}
+
+async function sync(force = false) {
+  if (fetching && !force) return
+  fetching = true
+  try {
+    const data = await api('state', force ? {} : { seq: state?.seq })
+    if (!data) {
+      if (chat() && $('.transcript')) reconnect(chat())
+      return
+    }
+    if (data.seq < state?.seq) return
+    const initial = !state
+    const previousProject = project()
+    const replace = initial || (!saving && !pending && !conflict && data.revision > state.revision)
+    if (!replace) data.revision = state.revision
+    const devicesChanged = JSON.stringify(state?.devices) !== JSON.stringify(data.devices)
+    state = data
+    const prefs = $('form.settings', modal) || $('form', modal)?.parentForm
+    if (devicesChanged && modal.open && prefs?.loadNetwork) {
+      updateDevices(prefs, state, () => sync(true))
+      if ($('#expires', modal)) back()
+    }
+    if (replace) {
+      layout = { spaces: {}, keys: {}, panel: 'files', ...data.layout }
+      language(layout.lang)
+      applyTheme(layout.theme)
+      if (initial && !layout.lang) {
+        layout.lang = document.documentElement.lang
+        save()
+      }
+      render()
+    } else {
+      if (previousProject?.name !== project()?.name) render()
+      sidebar()
+      tabs()
+      if (activity) activityRows()
+      else if (chat()) messages()
+      if (layout.panel === 'history') historyRows()
+      icons()
+    }
+    if (data.focus && data.chats[data.focus]) {
+      modal.close()
+      openChat(data.focus)
+    }
+  } finally {
+    fetching = false
+  }
+}
+async function boot() {
+  try {
+    await sync(true)
+  } catch (e) {
+    if (!hasKey() && location.protocol === 'https:') return pair(boot)
+    if (location.protocol === 'https:' && !state) {
+      view.innerHTML = `<article><h1>Hermes ADE</h1>
+        <p>${L('Cannot reach the workspace. Check that your Mac is awake and Tailscale is connected.', 'No se pudo acceder al espacio de trabajo. Comprueba que el Mac esté activo y que Tailscale esté conectado.')}</p>
+        <button class="primary">${L('Retry', 'Reintentar')}</button></article>`
+      $('button', view).onclick = () => location.reload()
+      return
+    }
+    throw e
+  }
+  const refresh = setInterval(async () => {
+    $('#progress')?.tick?.()
+    try {
+      await sync()
+      document.body.classList.remove('offline')
+    } catch (e) {
+      if (!hasKey()) {
+        clearInterval(refresh)
+        location.reload()
+        return
+      }
+      if (!document.body.classList.contains('offline')) notice(e.message)
+      document.body.classList.add('offline')
+    }
+  }, 800)
+}
+if (location.protocol === 'https:' && !window.ipc) {
+  navigator.serviceWorker?.register('/sw.js').catch(() => {
+    notice(L('Could not register the web app.', 'No se pudo registrar la aplicación web.'))
+  })
+  const viewport = window.visualViewport
+  if (viewport && navigator.maxTouchPoints) {
+    const fit = () => {
+      if (viewport.scale !== 1) return
+      workspace.style.height = `${viewport.height}px`
+      workspace.style.top = `${viewport.offsetTop}px`
+    }
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    fit()
+  }
+}
+if (hasKey()) safe(boot)()
+else pair(boot)
+
+function geometry() {
+  workspace.style.setProperty('--left', `${layout.leftSize || 239}px`)
+  workspace.style.setProperty('--right', `${layout.rightSize || 292}px`)
+  for (const side of ['left', 'right'])
+    workspace.classList.toggle('no-' + side, small.matches ? drawer !== side : !!layout[side + 'Hidden'])
+}
+small.onchange = () => {
+  drawer = ''
+  if (layout) geometry()
+}
+for (const side of ['left', 'right']) {
+  const grip = $('#' + side + 'Grip')
+  grip.onpointerdown = (e) => {
+    grip.setPointerCapture(e.pointerId)
+    grip.onpointermove = (ev) => {
+      layout[side + 'Size'] = Math.round(
+        Math.min(innerWidth * 0.35, Math.max(195, side === 'left' ? ev.clientX : innerWidth - ev.clientX)),
+      )
+      geometry()
+    }
+    grip.onlostpointercapture = () => {
+      grip.onpointermove = null
+      save()
+    }
+  }
+}
+function toggle(side) {
+  if (small.matches) drawer = drawer === side ? '' : side
+  else {
+    layout[side + 'Hidden'] = !layout[side + 'Hidden']
+    save()
+  }
+  geometry()
+}
+function reorder(id, target, after) {
+  const from = state.projects[id],
+    to = state.projects[target]
+  if (!from || !to || id === target || from.parent !== to.parent || from.group !== to.group) return
+  const rows = projects()
+    .map((p) => p.id)
+    .filter((key) => key !== id)
+  rows.splice(rows.indexOf(target) + Number(after), 0, id)
+  layout.projectOrder = rows
+  save()
+  sidebar()
+  icons()
+}
+let dragging, trayStatus
+function clearDrop() {
+  for (const row of $$('[data-drop]', left)) delete row.dataset.drop
+}
+left.ondragstart = (e) => {
+  const row = e.target.closest('[data-project]')
+  if (!row) return
+  dragging = row.dataset.project
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', dragging)
+}
+left.ondragover = (e) => {
+  clearDrop()
+  const row = e.target.closest('[data-project]')
+  const from = state.projects[dragging],
+    to = state.projects[row?.dataset.project]
+  if (!from || !to || from === to || from.parent !== to.parent || from.group !== to.group) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'move'
+  const rect = row.getBoundingClientRect()
+  row.dataset.drop = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+}
+left.ondrop = (e) => {
+  if (!dragging) return
+  e.preventDefault()
+  const row = e.target.closest('[data-drop]')
+  const id = dragging
+  dragging = null
+  if (row) reorder(id, row.dataset.project, row.dataset.drop === 'after')
+  clearDrop()
+}
+left.ondragend = () => {
+  dragging = null
+  clearDrop()
+  sidebar()
+  icons()
+}
+left.onkeydown = (e) => {
+  if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key) || e.target.dataset.act !== 'project') return
+  e.preventDefault()
+  const p = state.projects[e.target.dataset.val]
+  const siblings = projects().filter((item) => item.parent === p.parent && item.group === p.group)
+  const down = e.key === 'ArrowDown'
+  const target = siblings[siblings.indexOf(p) + (down ? 1 : -1)]
+  if (target) {
+    reorder(p.id, target.id, down)
+    $(`[data-project="${p.id}"] .grow`, left).focus()
+  }
+}
+function redrawProjects() {
+  sidebar()
+  icons()
+}
+
+function refreshBranches(p = project()) {
+  if (p && state.projectBranches) loadBranches(p.parent || p.id, redrawProjects, true)
+}
+
+function toggleProjects(action, value) {
+  const group = action === 'toggleGroup'
+  const key = group ? 'collapsedGroups' : 'collapsedProjects'
+  const expand = layout[key]?.includes(value)
+  setCollapsed(layout, key, value, !expand)
+  save()
+  if (expand && !group) refreshBranches(state.projects[value])
+  redrawProjects()
+}
+
+function sidebar() {
+  if (dragging) return
+  const chats = sessions().filter((c) => !c.archived)
+  const count = chats.filter((c) => c.state === 'attention').length
+  const busy = chats.filter((c) => c.state === 'working').length
+  const summary = 'tray:' + JSON.stringify([count, chats.filter(unread).length, busy])
+  if (trayStatus !== summary) {
+    trayStatus = summary
+    window.ipc?.postMessage(summary)
+  }
+  const summarize = (list) =>
+    list.some((c) => c.state === 'attention')
+      ? 'attention'
+      : list.some((c) => c.state === 'working')
+        ? 'working'
+        : list[0]?.state || 'idle'
+  const overall = summarize(chats)
+  const glyphs = { idle: 'circle', working: 'clock', attention: 'circle-alert', completed: 'circle-check' }
+  const groups = new Map()
+  for (const p of Object.values(state.projects)) {
+    if (p.parent) continue
+    groups.set(p.group, [])
+    if (
+      state.projectBranches &&
+      !layout.collapsedGroups?.includes(p.group) &&
+      (!p.host || p.id === layout.project || p.id === project()?.parent)
+    )
+      loadBranches(p.id, redrawProjects)
+  }
+  const tree = projectTree({
+    ordered: projects(),
+    groups,
+    layout,
+    active: activity ? null : project(),
+    modeFor: (id) => summarize(chats.filter((c) => c.project === id)),
+    status: status(),
+    machine,
+  })
+  const html = `<header><img src="/hermes.svg" width="32" alt=""><strong>Hermes <span>ADE</span></strong>${only('left', L('Hide projects', 'Ocultar proyectos'), 'panel-left')}</header>
+ <div class="rail">${btn('palette', L('Search', 'Buscar'), 'search')}<kbd>${esc(bindings().palette)}</kbd></div>
+ <div class="rail ${activity ? 'active' : ''}" data-state="${overall}">${btn('activity', L('Agent Activity', 'Actividad de agentes'), overall === 'idle' || overall === 'working' ? 'activity' : glyphs[overall])}${count || busy ? `<b title="${esc(status()[overall])}">${count || busy}</b>` : ''}</div>
+ <div class="rail">${btn('add', L('Add project', 'Agregar proyecto'), 'folder-plus')}</div>
+ <section class="scroll project-tree">${tree}</section>
+ <div class="rail bottom">${btn('settings', L('Settings', 'Ajustes'), 'settings')}<kbd>${esc(bindings().settings)}</kbd>${window.ipc ? only('reloadUI', L('Reload UI', 'Recargar interfaz'), 'refresh-cw') : ''}</div>`
+  if (left.dataset.signature !== html) {
+    window.ipc?.postMessage(bindings().settings === '⌘,' ? 'settings:default' : 'settings:custom')
+    const pos = $('.scroll', left)?.scrollTop || 0
+    const focus = left.contains(document.activeElement) ? document.activeElement.dataset : null
+    left.innerHTML = html
+    left.dataset.signature = html
+    $('.scroll', left).scrollTop = pos
+    if (focus?.act)
+      $$('[data-act]', left)
+        .find((b) => b.dataset.act === focus.act && b.dataset.val === focus.val)
+        ?.focus({ preventScroll: true })
+  }
+}
+function sessionDetails(c) {
+  const el = form(
+    L('Session IDs', 'Identificadores de sesión'),
+    copyField(L('ADE session ID', 'ID de sesión de ADE'), sessionId(c)) +
+      (c.sid ? copyField(L('Hermes session ID', 'ID de sesión de Hermes'), c.sid) : '') +
+      `<small>${L('An ID identifies the conversation. Access still requires permission on the host.', 'El ID identifica la conversación. Para acceder hace falta permiso en el equipo.')}</small>`,
+  )
+  wireCopy(el)
+  $('input', el).select()
+}
+function tabTitle(t) {
+  return (
+    t.label ||
+    (t.chat ? title(state.chats[t.chat]) : t.path?.split('/').at(-1) || t.path || t.url || types()[t.type][0])
+  )
+}
+
+function tabMenu(event) {
+  const row = event.target.closest('[data-tab]')
+  const s = space()
+  const tab = s.tabs.find((t) => t.id === row?.dataset.tab)
+  if (!tab) return
+  event.preventDefault()
+  const other = s.tabs.filter((t) => t !== tab)
+  const right = s.tabs.slice(s.tabs.indexOf(tab) + 1)
+  const menu = document.createElement('div')
+  menu.className = 'tab-menu'
+  menu.setAttribute('role', 'menu')
+  menu.setAttribute('aria-label', tabTitle(tab))
+  function item(label, run, glyph, disabled = false) {
+    const b = document.createElement('button')
+    b.setAttribute('role', 'menuitem')
+    b.disabled = disabled
+    b.innerHTML = (glyph ? icon(glyph) : '') + esc(label)
+    b.onclick = safe(() => {
+      modal.close()
+      if (s === space() && s.tabs.includes(tab)) return run()
+    })
+    menu.append(b)
+  }
+  item(L('Close tab', 'Cerrar pestaña'), () => closeTab(tab.id), 'x')
+  if (tab.chat)
+    item(L('Copy session ID', 'Copiar ID de sesión'), () => sessionDetails(state.chats[tab.chat]), 'copy')
+  item(
+    L('Rename tab', 'Cambiar título'),
+    () => {
+      if (tab.chat) return dispatch('rename', tab.chat)
+      const el = form(
+        L('Rename tab', 'Cambiar título'),
+        input('title', L('Title', 'Título'), tabTitle(tab), 'maxlength="120"'),
+        ({ title }) => {
+          tab.label = title.trim()
+          save()
+          tabs()
+          icons()
+        },
+      )
+      el.elements.title.select()
+    },
+    'pencil',
+  )
+  menu.append(document.createElement('hr'))
+  item(L('Close other tabs', 'Cerrar otras pestañas'), () => closeTabs(other), '', !other.length)
+  item(
+    L('Close tabs to the right', 'Cerrar pestañas a la derecha'),
+    () => closeTabs(right),
+    '',
+    !right.length,
+  )
+  item(L('Close all tabs', 'Cerrar todas las pestañas'), () => closeTabs([...s.tabs]))
+  menu.append(document.createElement('hr'))
+  item(L('Reopen last closed tab', 'Reabrir última pestaña'), reopen, 'rotate-ccw', !s.closed.length)
+  modal.replaceChildren(menu)
+  icons()
+  modal.showModal()
+  $('button', menu).focus()
+  const rect = row.getBoundingClientRect()
+  const x = event.clientX || rect.left,
+    y = event.clientY || rect.bottom
+  modal.style.setProperty('--menu-x', `${Math.max(6, Math.min(x, innerWidth - modal.offsetWidth - 6))}px`)
+  modal.style.setProperty('--menu-y', `${Math.max(6, Math.min(y, innerHeight - modal.offsetHeight - 6))}px`)
+  menu.onkeydown = (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+    e.preventDefault()
+    const items = $$('button:enabled', menu)
+    const i = items.indexOf(document.activeElement)
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? -1 : i + (e.key === 'ArrowDown' ? 1 : -1)
+    items.at(next % items.length).focus()
+  }
+}
+modal.addEventListener('click', (e) => {
+  if (e.target === modal && $('.tab-menu', modal)) modal.close()
+})
+async function copyRef(value) {
+  try {
+    await navigator.clipboard.writeText(value)
+    notice(L('Copied', 'Copiado'), 1500)
+  } catch {
+    const el = form(
+      L('Copy', 'Copiar'),
+      copyField(L('Branch or worktree path', 'Rama o ruta del worktree'), value),
+    )
+    wireCopy(el)
+    $('input', el).select()
+  }
+}
+async function copySession(c) {
+  try {
+    await navigator.clipboard.writeText(sessionId(c))
+    notice(L('Session ID copied', 'ID de sesión copiado'), 1800)
+  } catch {
+    sessionDetails(c)
+  }
+}
+const tabBar = $('#tabs')
+tabBar.oncontextmenu = tabMenu
+tabBar.onkeydown = (e) => {
+  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) tabMenu(e)
+}
+let middleTab
+tabBar.onmousedown = (e) => {
+  if (e.button !== 1) return
+  middleTab = e.target.closest('[data-tab]')?.dataset.tab
+  if (middleTab) e.preventDefault()
+}
+tabBar.onmouseup = (e) => {
+  if (e.button !== 1) return
+  if (middleTab && middleTab === e.target.closest('[data-tab]')?.dataset.tab) closeTab(middleTab)
+  middleTab = null
+}
+let draggedTab
+function clearTabDrop() {
+  for (const row of $$('[data-drop]', tabBar)) delete row.dataset.drop
+}
+tabBar.ondragstart = (e) => {
+  const id = e.target.closest('[data-tab]')?.dataset.tab
+  if (!id) return
+  draggedTab = id
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', id)
+}
+tabBar.ondragover = (e) => {
+  clearTabDrop()
+  const row = e.target.closest('[data-tab]')
+  if (!draggedTab || !row || row.dataset.tab === draggedTab) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'move'
+  const rect = row.getBoundingClientRect()
+  row.dataset.drop = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after'
+}
+tabBar.ondragend = () => {
+  draggedTab = null
+  clearTabDrop()
+}
+tabBar.ondrop = (e) => {
+  if (!draggedTab) return
+  e.preventDefault()
+  const row = e.target.closest('[data-drop]')
+  const list = space().tabs
+  const from = list.findIndex((t) => t.id === draggedTab)
+  const target = list.find((t) => t.id === row?.dataset.tab)
+  const after = row?.dataset.drop === 'after'
+  tabBar.ondragend()
+  if (from < 0 || !target) return
+  const [tab] = list.splice(from, 1)
+  list.splice(list.indexOf(target) + Number(after), 0, tab)
+  save()
+  tabs()
+  icons()
+}
+function tabs() {
+  if (draggedTab) return
+  const p = project()
+  const heading = p && !activity && current() ? 'h1' : 'strong'
+  $('#header').innerHTML =
+    `${only('left', L('Projects', 'Proyectos'), 'panel-left')}<${heading} class="clip">${esc(activity ? L('Agent Activity', 'Actividad de agentes') : p?.name || 'Hermes ADE')}</${heading}>
+ ${p && !activity ? `<span class="path clip">${esc(p.root)}</span><small>${icon(p.host ? 'server' : 'laptop')}${esc(machine(p))}</small>` : ''}
+ ${only('rightPanel', L('Inspector', 'Inspector'), 'panel-right')}`
+  const nav = $('#tabs')
+  nav.hidden = activity || !p
+  if (nav.hidden) return
+  const html =
+    space()
+      .tabs.map((t) => {
+        const c = state.chats[t.chat],
+          name = tabTitle(t)
+        const diff = t.type === 'diff'
+        const suffix = diff && t.staged ? L(' (staged)', ' (preparado)') : ''
+        const copy = c ? only('copySession', L('Copy session ID', 'Copiar ID de sesión'), 'copy', c.id) : ''
+        return `<div draggable="true" data-tab="${esc(t.id)}" class="tab ${t.id === space().active ? 'active' : ''}">${c ? dot(c) : ''}${btn('tab', name + suffix, diff ? 'file-diff' : types()[t.type][1], t.id, 'grow')}${copy}${only('close', L('Close', 'Cerrar'), 'x', t.id)}</div>`
+      })
+      .join('') + only('choose', L('New tab', 'Nueva pestaña'), 'plus')
+  if (nav._html !== html) {
+    const pos = nav.scrollLeft
+    nav.innerHTML = nav._html = html
+    nav.scrollLeft = pos
+  }
+}
+function revealActiveTab() {
+  $('#tabs .active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+new ResizeObserver(revealActiveTab).observe($('#tabs'))
+let closeBrowser
+function render(keepTree = false) {
+  microphone?.cancel()
+  microphone = null
+  if (modal.open && $('.tab-menu', modal)) modal.close()
+  closeBrowser?.()
+  closeBrowser = null
+  detach()
+  geometry()
+  sidebar()
+  tabs()
+  if (!keepTree) inspector()
+  const p = project(),
+    t = current()
+  view.className = ''
+  view.innerHTML = ''
+  if (activity) showActivity()
+  else if (!p) {
+    view.innerHTML = `<article class="welcome"><img src="/hermes.svg" alt="" width="88">
+    <h1>${L('Welcome to Hermes ADE', 'Te damos la bienvenida a Hermes ADE')}</h1>
+    <p>${L('Connect your Hermes profile to a folder on this Mac or an SSH host. Chats, terminals and files stay together in each project.', 'Conecta tu perfil de Hermes a una carpeta en este Mac o en un servidor SSH. Cada proyecto conserva sus chats, terminales y archivos.')}</p>
+    <div>${state.desktop ? btn('configureHermes', L('Configure Hermes', 'Configurar Hermes'), 'settings') : ''}${btn('add', L('Add project', 'Agregar proyecto'), 'folder-plus', '', 'primary')}</div>
+    <small>${dot({ state: 'completed' })}${L('Background service running', 'Servicio en segundo plano activo')}</small></article>`
+  } else if (!t) {
+    view.innerHTML = `<article><h1>${esc(p.name)}</h1><p>${esc(p.root)}</p>${choices()}</article>`
+  } else if (t.type === 'chat') showChat()
+  else if (t.type === 'terminal')
+    terminal(view, t, p, save, layout, (id) => {
+      if (leaves(t.tree).length === 1) return closeTab(t.id, true)
+      return pane('closePane', id)
+    })
+  else if (t.type === 'file') editor(view, t, () => save(150), bindings().save)
+  else if (t.type === 'diff') showDiff(view, t, state.fileSearch, save)
+  else if (t.type === 'browser')
+    closeBrowser = browser(view, t, () => {
+      save()
+      tabs()
+      icons()
+    })
+  icons()
+  revealActiveTab()
+}
+function go(id, tab, keepTree = false) {
+  const destination = state.projects[id]
+  if (destination && id !== layout.project) {
+    setCollapsed(layout, 'collapsedGroups', destination.group, false)
+    if (destination.parent) setCollapsed(layout, 'collapsedProjects', destination.parent, false)
+    refreshBranches(destination)
+  }
+  layout.project = id
+  activity = false
+  drawer = ''
+  if (tab) {
+    if (!space().tabs.some((t) => t.id === tab.id)) space().tabs.push(tab)
+    space().active = tab.id
+  }
+  markRead(chat())
+  save()
+  render(keepTree)
+  if (destination && !tab) $('#projects .project.active')?.scrollIntoView({ block: 'nearest' })
+}
+function openTab(type, props = {}, pid = layout.project) {
+  go(pid, { id: uid(), project: pid, type, ...props })
+}
+function openChat(id) {
+  const c = state.chats[id]
+  if (c.archived) {
+    archived = true
+    panel('history')
+    notice(L('Restore the conversation first.', 'Primero restaura la conversación.'))
+    return
+  }
+  const tab = layout.spaces[c.project]?.tabs.find((t) => t.chat === id)
+  if (tab) go(c.project, tab)
+  else {
+    const closed = layout.spaces[c.project]?.closed
+    const index = closed?.findIndex((t) => t.chat === id)
+    if (index >= 0) go(c.project, closed.splice(index, 1)[0])
+    else openTab('chat', { chat: id }, c.project)
+  }
+}
+function closeTab(id = current()?.id, exited = false) {
+  return closeTabs(
+    space().tabs.filter((t) => t.id === id),
+    exited,
+  )
+}
+function closeTabs(targets, exited = false) {
+  if (!targets.length) return
+  const s = space()
+  const dirty = (t) => t.type === 'file' && t.draft !== t.original
+  const terminals = targets.filter((t) => t.tree)
+  const close = () => {
+    if (space() !== s || !targets.every((t) => s.tabs.includes(t))) return
+    const index = s.tabs.findIndex((t) => t.id === s.active)
+    for (const t of terminals)
+      for (const n of leaves(t.tree)) api('stop', { id: n.id }).catch((e) => notice(e.message))
+    s.closed = [...targets, ...s.closed].filter((t, i) => i < 12 || dirty(t) || (t.chat && t.draft))
+    s.tabs = s.tabs.filter((t) => !targets.includes(t))
+    if (!s.tabs.some((t) => t.id === s.active)) s.active = s.tabs[Math.min(s.tabs.length - 1, index)]?.id
+    save()
+    render()
+  }
+  if (!exited && (terminals.length || targets.some(dirty)))
+    return confirmAction(
+      targets.length === 1
+        ? L('Close tab?', '¿Cerrar pestaña?')
+        : L(`Close ${targets.length} tabs?`, `¿Cerrar ${targets.length} pestañas?`),
+      [
+        terminals.length &&
+          L(
+            `All shells in the selected terminal tabs (${terminals.length}) will stop.`,
+            `Se detendrán las consolas de las pestañas de terminal seleccionadas (${terminals.length}).`,
+          ),
+        targets.some(dirty) &&
+          L(
+            'Unsaved edits will remain in the closed tabs. Reopen them to continue.',
+            'Los cambios sin guardar se conservarán en las pestañas cerradas. Vuelve a abrirlas para continuar.',
+          ),
+      ]
+        .filter(Boolean)
+        .join(' '),
+      close,
+      L('Close', 'Cerrar'),
+    )
+  return close()
+}
+async function reopen() {
+  const t = space().closed[0]
+  if (!t) return
+  if (t.tree) {
+    t.tree = await startShell(t.project)
+    t.focus = t.tree.id
+  }
+  space().closed.shift()
+  if (t.chat && space().tabs.some((open) => open.chat === t.chat)) openChat(t.chat)
+  else go(t.project, t)
+}
+async function pane(action, id) {
+  const t = current()
+  if (!t?.tree) return
+  id = id || t.focus || leaves(t.tree)[0].id
+  if (action === 'restartPane') {
+    t.focus = id
+    render()
+    save()
+    return
+  }
+  const split = ['right', 'down'].includes(action)
+  const next = action === 'closePane' ? null : await startShell(t.project)
+  if (!layout.spaces[t.project]?.tabs.includes(t) || !leaves(t.tree).some((n) => n.id === id)) {
+    if (next) await api('stop', { id: next.id })
+    return
+  }
+  if (!next && !t.tree.children) return closeTab(t.id, true)
+  if (!split) api('stop', { id }).catch(() => {})
+  t.tree = replacePane(t.tree, id, split ? { direction: action, children: [{ id }, next] } : next)
+  if (next || t.focus === id) t.focus = next?.id || leaves(t.tree)[0].id
+  render()
+  save()
+}
+
+function pickDirectory(parent, host) {
+  const root = parent.elements.root
+  const title = L('Choose directory', 'Elegir directorio')
+  if (!host && window.ipc) {
+    window.addEventListener(
+      'ade-directory',
+      ({ detail }) => {
+        if (parent.isConnected && detail) root.value = detail
+        root.focus()
+      },
+      { once: true },
+    )
+    window.ipc.postMessage('folder:' + root.value)
+    return
+  }
+
+  let current
+  const el = form(
+    title,
+    `<small>${icon(host ? 'server' : 'laptop')}${esc(machine({ host }))}</small>
+     <div class="bar"><button type="button" data-up aria-label="${L('Parent directory', 'Directorio superior')}">${icon('arrow-up')}</button><code></code></div>
+     <div class="choices folders" aria-live="polite"></div>`,
+    () => {
+      root.value = current.path
+    },
+    L('Choose', 'Elegir'),
+    parent,
+  )
+  const list = $('.folders', el),
+    up = $('[data-up]', el),
+    choose = $('[type=submit]', el)
+  async function navigate(path) {
+    up.disabled = choose.disabled = true
+    $('output', el).textContent = ''
+    $('code', el).textContent = path
+    list.textContent = L('Loading directories…', 'Cargando directorios…')
+    try {
+      current = await api('directories', { host, root: path })
+      list.innerHTML =
+        current.folders
+          .map((name, i) => `<button type="button" data-index="${i}">${icon('folder')}${esc(name)}</button>`)
+          .join('') || empty(L('No subdirectories', 'Sin subdirectorios'))
+      list.scrollTop = 0
+      icons()
+    } catch (e) {
+      $('output', el).textContent = e.message
+      if (!current && path !== '~') return navigate('~')
+      list.innerHTML = current
+        ? `<button type="button" data-index="back">${icon('arrow-left')}${L('Back', 'Volver')}</button>`
+        : ''
+      icons()
+    }
+    if (current) {
+      $('code', el).textContent = current.path
+      up.disabled = current.parent === current.path
+      choose.disabled = false
+    }
+  }
+  up.onclick = () => navigate(current.parent)
+  list.onclick = (e) => {
+    const index = e.target.closest('button')?.dataset.index
+    if (index !== undefined)
+      navigate(
+        index === 'back' ? current.path : `${current.path.replace(/\/$/, '')}/${current.folders[index]}`,
+      )
+  }
+  navigate(root.value || '~')
+}
+
+function groupField(current) {
+  const names = [
+    ...new Set(
+      projects()
+        .filter((p) => !p.parent)
+        .map((p) => p.group),
+    ),
+  ]
+  const label = L('Project group', 'Grupo de proyectos')
+  if (!names.length) return input('group', label, L('Projects', 'Proyectos'))
+  return (
+    select('group', label, [...names, ['', L('+ New group…', '+ Nuevo grupo…')]], current) +
+    input('newGroup', L('New group name', 'Nombre del nuevo grupo'), '', 'disabled')
+  )
+}
+function setupGroup(el) {
+  const { group, newGroup } = el.elements
+  if (!newGroup) return
+  const toggle = () => {
+    newGroup.parentElement.hidden = newGroup.disabled = !!group.value
+    newGroup.required = !group.value
+    if (!group.value) newGroup.focus()
+  }
+  group.onchange = toggle
+  toggle()
+}
+function addProject(group) {
+  const installations = layout.installations || []
+  const defaultInstall = installations[0]
+  const fields =
+    (group ? groupField(group) : '') +
+    (installations.length
+      ? select(
+          'installation',
+          L('Hermes installation', 'Instalación de Hermes'),
+          [...installations.map((i, n) => [String(n), i.name]), ['custom', L('Custom', 'Personalizada')]],
+          '0',
+        )
+      : '') +
+    (group ? '' : groupField(project()?.group)) +
+    input(
+      'host',
+      L('SSH destination (empty for this Mac)', 'Destino SSH (vacío para este Mac)'),
+      defaultInstall?.host || '',
+      'placeholder="user@host"',
+    ) +
+    input('exe', L('Hermes executable', 'Ejecutable de Hermes'), defaultInstall?.exe || 'hermes')
+  const profileField = select(
+    'profile',
+    L('Profile', 'Perfil'),
+    defaultInstall?.profiles || ['default'],
+    defaultInstall?.profile,
+  )
+  const browse = state.desktop
+  const el = form(
+    L('Add project', 'Agregar proyecto'),
+    fields +
+      `<section class="profile-picker"><div class="field-row">${profileField}
+        ${btn('discover', L('Load profiles', 'Cargar perfiles'), 'refresh-cw')}</div>
+        <small role="status"></small></section>` +
+      input('name', L('Name', 'Nombre')) +
+      '<div class="field-row">' +
+      input(
+        'root',
+        L('Absolute directory', 'Directorio absoluto'),
+        '',
+        'required placeholder="~/Projects/…"',
+      ) +
+      (browse ? btn('browseDirectory', L('Browse…', 'Explorar…'), 'folder') : '') +
+      '</div>',
+    async (q) => {
+      const added = await api('add', { ...q, group: q.group || q.newGroup })
+      state.projects[added.id] = added
+      go(added.id)
+    },
+    L('Add', 'Agregar'),
+  )
+  setupGroup(el)
+  if (browse) $('[data-act=browseDirectory]', el).onclick = () => pickDirectory(el, el.elements.host.value)
+  const { host, exe, profile } = el.elements
+  const load = $('[data-act=discover]', el),
+    submit = $('[type=submit]', el)
+  const status = $('.profile-picker small', el)
+  let request = 0
+  const reset = () => {
+    request++
+    load.disabled = false
+    profile.disabled = submit.disabled = true
+    profile.innerHTML = options([['', L('Select a profile', 'Selecciona un perfil')]])
+    status.className = ''
+    status.textContent = L('Load profiles for this installation.', 'Carga los perfiles de esta instalación.')
+    $('output', el).textContent = ''
+  }
+  const discover = async () => {
+    const id = ++request
+    load.disabled = profile.disabled = submit.disabled = true
+    status.className = ''
+    status.textContent = L('Loading profiles…', 'Cargando perfiles…')
+    $('output', el).textContent = ''
+    try {
+      const { profiles } = await api('profiles', { host: host.value, exe: exe.value })
+      if (id !== request) return
+      profile.innerHTML = options(profiles, profile.value)
+      profile.disabled = submit.disabled = false
+      status.className = 'added'
+      status.textContent =
+        profiles.length === 1
+          ? L('1 profile loaded', '1 perfil cargado')
+          : L(`${profiles.length} profiles loaded`, `${profiles.length} perfiles cargados`)
+    } catch (e) {
+      if (id !== request) return
+      reset()
+      status.className = 'warning'
+      status.textContent = L('Could not load profiles: ', 'No se pudieron cargar los perfiles: ') + e.message
+    } finally {
+      if (id === request) load.disabled = false
+    }
+  }
+  load.onclick = discover
+  if (defaultInstall)
+    el.elements.installation.onchange = (e) => {
+      const chosen = installations[e.target.value]
+      el.elements.host.value = chosen?.host || ''
+      el.elements.exe.value = chosen?.exe || 'hermes'
+      el.elements.profile.innerHTML = options(chosen?.profiles || ['default'], chosen?.profile)
+      discover()
+    }
+  host.oninput = exe.oninput = reset
+  discover()
+}
+async function projectSettings(id) {
+  const p = state.projects[id]
+  const data = await api('profiles', { host: p.host, exe: p.exe })
+  const el = form(
+    L('Project settings', 'Ajustes del proyecto'),
+    `<small>${esc(machine(p))} · ${esc(p.root)}</small>` +
+      input('name', L('Name', 'Nombre'), p.name) +
+      (p.parent ? '' : groupField(p.group)) +
+      select('profile', L('Default profile', 'Perfil predeterminado'), data.profiles, p.profile),
+    async (q) => {
+      await api('projectSettings', { project: id, ...q, group: q.group || q.newGroup })
+      await sync(true)
+    },
+  )
+  setupGroup(el)
+}
+function permissionModes() {
+  const modes = [['profile', L('Profile default', 'Predeterminado del perfil')]]
+  if (state.desktop) modes.push(['yolo', 'YOLO'])
+  return modes
+}
+function newChat(p = project(), worktreeOnly = false) {
+  if (!p) return addProject()
+  const currentBranch = L('Current branch', 'Rama actual')
+  const newTree = L('New worktree and branch', 'Nuevo worktree y rama')
+  const el = form(
+    worktreeOnly ? newTree : L('Agent chat', 'Chat de agente'),
+    `<p>${esc(machine(p))} · ${esc(p.root)}</p>` +
+      (worktreeOnly
+        ? ''
+        : select(
+            'target',
+            L('Workspace', 'Espacio de trabajo'),
+            [['current', currentBranch], ...(!p.parent ? [['new', newTree]] : [])],
+            'current',
+          )) +
+      (p.parent
+        ? ''
+        : `<fieldset class="tree-fields">
+        ${input('branch', L('New branch', 'Nueva rama'))}
+        ${input('root', L('New worktree directory', 'Directorio del nuevo worktree'))}
+        <small>${L('Git will create this directory from HEAD.', 'Git creará este directorio a partir de HEAD.')}</small>
+      </fieldset>`) +
+      select('profile', L('Profile', 'Perfil'), p.profiles, p.profile) +
+      (worktreeOnly ? '' : select('permission', L('Permissions', 'Permisos'), permissionModes(), 'profile')),
+    async (q) => {
+      const create = async () => {
+        let target = p
+        if (worktreeOnly || q.target === 'new') {
+          target = await api('add', {
+            parent: p.id,
+            profile: q.profile,
+            branch: q.branch,
+            name: q.branch,
+            root: q.root,
+          })
+          state.projects[target.id] = target
+          go(target.id)
+          if (worktreeOnly) return
+          modal.close()
+        }
+        const id = await api('chat', {
+          project: target.id,
+          profile: q.profile,
+          permission: q.permission,
+          confirmed: q.permission === 'yolo',
+        })
+        await sync(true)
+        openChat(id)
+      }
+      if (q.permission === 'yolo')
+        confirmAction(
+          'YOLO',
+          L(
+            'Hermes may execute commands and delete files without asking. This applies to this conversation.',
+            'Hermes puede ejecutar comandos y eliminar archivos sin preguntar. Se aplica a esta conversación.',
+          ),
+          create,
+          L('Enable YOLO', 'Activar YOLO'),
+        )
+      else await create()
+    },
+    worktreeOnly ? L('Create worktree', 'Crear worktree') : L('Start chat', 'Iniciar chat'),
+  )
+  const { target, branch, root } = el.elements
+  if (target) {
+    api('branch', { project: p.id })
+      .then((name) => {
+        target.options[0].text = `${currentBranch} · ${name}`
+      })
+      .catch(() => {
+        target.options[0].text = L('Current directory', 'Directorio actual')
+      })
+  }
+  if (branch) {
+    const fields = $('.tree-fields', el)
+    const toggle = () => (fields.hidden = fields.disabled = target?.value === 'current')
+    toggle()
+    if (target) target.onchange = toggle
+    let suggested = ''
+    branch.oninput = () => {
+      if (root.value !== suggested) return
+      suggested = branch.value ? `${p.root}-${branch.value.replaceAll('/', '-')}` : ''
+      root.value = suggested
+    }
+  }
+}
+const sending = new Set()
+const sendErrors = new Map()
+const reconnecting = new Map()
+// Only restore an existing session when its chat is on screen. The service
+// verifies the profile and directory and serializes claims across clients.
+async function reconnect(c) {
+  if (c.connected) {
+    reconnecting.delete(c.id)
+    return
+  }
+  if (!c.sid || c.archived || c.state === 'working' || c.pending.length || document.hidden) return
+  if (c.error && !/^(Service interrupted|Hermes (ACP )?disconnected\b|Broken pipe)/.test(c.error)) return
+  const retry = reconnecting.get(c.id) || { attempts: 0, next: 0 }
+  if (Date.now() < retry.next) return
+  retry.next = Infinity
+  reconnecting.set(c.id, retry)
+  if (c.error && c.phase)
+    sendErrors.set(
+      c.id,
+      L(
+        'Connection interrupted. Check the last message before sending again.',
+        'Se interrumpió la conexión. Revisa el último mensaje antes de volver a enviarlo.',
+      ),
+    )
+  try {
+    await api('retry', { id: c.id })
+  } catch (error) {
+    if (error.message !== 'Already connected' && chat()?.id === c.id) notice(error.message)
+  }
+  // Recheck on successful state polls. Leave persistent failures to Reconnect.
+  retry.next = Date.now() + [3000, 12000, Infinity][retry.attempts++]
+  await sync(true).catch(() => {}) // Normal polling also observes the outcome.
+}
+// Direct commands belong to this window, outside model context and the queue.
+const commandRuns = new Map()
+
+function commandMode() {
+  const enabled = current()?.draft?.startsWith('!')
+  $('#commandMode').hidden = !enabled
+  const queue = $('#controls [data-act=enqueue]')
+  if (queue) queue.hidden = !!enabled
+  const button = $('#controls [data-act=send]')
+  if (button) {
+    button.title = enabled ? L('Run command', 'Ejecutar comando') : L('Send', 'Enviar')
+    button.setAttribute('aria-label', button.title)
+  }
+}
+
+let promptEditor, microphone
+function showChat() {
+  const t = current(),
+    c = chat()
+  view.innerHTML = `<div class="scroll transcript"></div>
+  <div id="progress" role="status" aria-live="polite"></div>
+  <div class="compose"><section id="requests"></section><section id="queue" aria-live="polite"></section>
+  <small id="commandMode" hidden>${icon('terminal')}${L('Run command', 'Ejecutar comando')} · ${esc(machine(project()))} · ${esc(project().root)}</small>
+ <div class="prompt-editor" data-placeholder="${L('Message', 'Mensaje para')} ${esc(c.profile)}…"></div>
+ <footer id="controls">
+   <div class="chat-settings"></div>
+   <span id="voiceStatus" role="status"></span>
+   <button type="button" id="dictate" class="only" aria-pressed="false" title="${L('Dictate message', 'Dictar mensaje')}" aria-label="${L('Dictate message', 'Dictar mensaje')}">${icon('mic')}</button>
+   <div class="send-actions"></div>
+ </footer></div><div id="usage"></div>`
+  const editor = $('.prompt-editor')
+  microphone = dictation(editor, $('#dictate'), $('#voiceStatus'))
+  bindActivity($('.transcript'), c.id)
+  let history, index
+  promptEditor = composer(editor, t.draft || '', (value) => {
+    history = null
+    t.draft = value
+    commandMode()
+    save(150)
+  })
+  editor.onkeydown = (e) => {
+    const text = e.target
+    if (e.isComposing || !text.matches('textarea')) return
+    if (microphone.active && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+      microphone.cancel()
+      return
+    }
+    const block = text.closest('.prompt-code')
+    if (block) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        promptEditor.focus(block.nextElementSibling, 0)
+        return
+      }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) return
+    }
+    if (
+      ['ArrowUp', 'ArrowDown'].includes(e.key) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      text.selectionStart === text.selectionEnd
+    ) {
+      const up = e.key === 'ArrowUp'
+      const remaining = up ? text.value.slice(0, text.selectionStart) : text.value.slice(text.selectionEnd)
+      if (remaining.includes('\n')) return
+      const fields = $$('textarea', editor)
+      const adjacent = fields[fields.indexOf(text) + (up ? -1 : 1)]
+      if (adjacent) {
+        e.preventDefault()
+        promptEditor.focus(adjacent, up ? adjacent.value.length : 0)
+        return
+      }
+      if (!up && !history) return
+      if (!history) {
+        history = chat()
+          .messages.filter((m) => m.role === 'user' && m.content)
+          .map((m) => m.content)
+        if (!history.length) {
+          history = null
+          return
+        }
+        index = history.push(t.draft || '') - 1
+      }
+      e.preventDefault()
+      index = Math.max(0, Math.min(history.length - 1, index + (up ? -1 : 1)))
+      t.draft = history[index]
+      promptEditor.set(t.draft)
+      commandMode()
+      const field = up ? editor.firstElementChild : promptEditor.last()
+      promptEditor.focus(field, up && t.draft.includes('\n') ? 0 : field.value.length)
+      if (index === history.length - 1) history = null
+      save(150)
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !small.matches) {
+      e.preventDefault()
+      safe(send)()
+    }
+  }
+  messages()
+  if (!small.matches) promptEditor.last().focus()
+}
+async function send(enqueue = false) {
+  if (microphone?.active)
+    return notice(L('Stop dictation before sending.', 'Detén el dictado antes de enviar.'))
+  const t = current(),
+    c = chat(),
+    text = t.draft
+  if (!text?.trim() || sending.has(c.id)) return
+  const direct = text.startsWith('!')
+  const command = direct ? text.slice(1).trimStart() : ''
+  if (direct && !command) return notice(L('Enter a command after !', 'Escribe un comando después de !'))
+  if (direct && enqueue)
+    return notice(
+      L('Run commands directly, outside the queue.', 'Ejecuta los comandos directamente, fuera de la cola.'),
+    )
+  if (direct && !window.ipc && !state.chatTools)
+    return notice(
+      L('Update the background service to run commands.', 'Actualiza el servicio para ejecutar comandos.'),
+    )
+  if (enqueue && !state.promptQueue) {
+    notice(
+      L(
+        'Queue requires the new service. Finish active work before restarting it from Service.',
+        'La cola requiere el servicio nuevo. Termina el trabajo activo antes de reiniciarlo desde Servicio.',
+      ),
+    )
+    return
+  }
+  if (
+    !c.connected ||
+    (!enqueue &&
+      (c.state === 'working' || c.pending.length || Object.keys(c.queued).length || c.outbox?.length))
+  ) {
+    notice(
+      L(
+        'Not sent. Your draft is saved until the agent is ready.',
+        'Sin enviar. El borrador se conserva hasta que el agente esté listo.',
+      ),
+    )
+    return
+  }
+  sending.add(c.id)
+  sendErrors.delete(c.id)
+  messages()
+  icons()
+  try {
+    if (direct) {
+      const result = await api('runCommand', { id: c.id, command })
+      const runs = commandRuns.get(c.id) || []
+      runs.push({ after: c.messages.length, command, ...result })
+      commandRuns.set(c.id, runs.slice(-30))
+    } else await api(enqueue ? 'enqueue' : 'send', { id: c.id, text })
+    if (t.draft === text) {
+      t.draft = ''
+      if (t === current() && $('#prompt')) {
+        const focused = document.activeElement.closest('.prompt-editor')
+        promptEditor.set('')
+        if (focused) promptEditor.last().focus()
+      }
+      save()
+    }
+    await sync(true).catch((e) => notice(e.message))
+  } catch (e) {
+    sendErrors.set(
+      c.id,
+      direct
+        ? L(
+            'Command not confirmed. Check the session and its permissions before retrying.',
+            'Ejecución sin confirmar. Comprueba la sesión y sus permisos antes de reintentar.',
+          )
+        : L('Send not confirmed: ', 'Envío sin confirmar: ') + e.message,
+    )
+    return
+  } finally {
+    sending.delete(c.id)
+    messages()
+    icons()
+  }
+}
+function progress(c) {
+  if (sending.has(c.id) && current().draft?.startsWith('!'))
+    return L('Running command…', 'Ejecutando comando…')
+  if (sending.has(c.id)) return L('Sending…', 'Enviando…')
+  if (c.pending.length) return L('Waiting for approval', 'Esperando aprobación')
+  if (c.state !== 'working') return ''
+  if (!c.connected) return L('Connecting to Hermes…', 'Conectando con Hermes…')
+  if (c.phase === 'thinking') return L('Thinking…', 'Pensando…')
+  if (c.phase === 'responding') return L('Writing a response…', 'Escribiendo una respuesta…')
+  if (c.phase === 'tool') {
+    for (let i = c.messages.length - 1; i >= 0; i--) {
+      const m = c.messages[i]
+      if (m.role === 'user') break
+      if (m.role === 'tool' && !['completed', 'failed'].includes(m.status))
+        return L('Using tool: ', 'Usando herramienta: ') + (m.title || m.kind || 'Hermes')
+    }
+    return L('Processing tool results…', 'Procesando resultados de herramientas…')
+  }
+  return L('Sent · Waiting for Hermes…', 'Enviado · Esperando a Hermes…')
+}
+function permissionLabel(c) {
+  if (!c.connected || c.yolo == null) return L('Unconfirmed', 'Sin confirmar')
+  return c.yolo ? 'YOLO' : L('Profile', 'Perfil')
+}
+function transcript(c, remoteTurns, fileNames) {
+  const html = []
+  const runs = commandRuns.get(c.id) || []
+  function showCommands(index) {
+    for (const run of runs) {
+      if (run.after !== index) continue
+      const block = run.command.includes('\n') || run.command.length > 100
+      html.push(`<section class="direct-command turn-body">
+        <div class="tool-title"><code>${block ? '→ terminal' : `$ ${esc(run.command)}`}</code><span class="${run.code ? 'warning' : ''}"> · ${L('exit', 'salida')} ${esc(run.code)}</span></div>
+        ${block ? toolBlock(run.command, L('Command', 'Comando'), 'bash') : ''}
+        ${run.stdout ? `<pre>${esc(run.stdout)}</pre>` : ''}${run.stderr ? `<pre class="warning">${esc(run.stderr)}</pre>` : ''}
+      </section>`)
+    }
+  }
+  showCommands(0)
+  for (let start = 0; start < c.messages.length;) {
+    const events = [],
+      reply = []
+    let end = start
+    while (end < c.messages.length && (end === start || c.messages[end].role !== 'user')) {
+      const m = c.messages[end]
+      if (m.role === 'tool' || m.role === 'thought') events.push(m)
+      else if (m.role === 'image')
+        reply.push(`<img alt="${L('Attachment', 'Adjunto')}" src="${esc(m.content)}">`)
+      else {
+        const user = m.role === 'user'
+        const target = user ? html : reply
+        target.push(
+          `<section class="message ${esc(m.role)}"><header><b>${esc(user ? L('You', 'Tú') : c.profile)}</b><small>${format(m.time)}</small>${only('copyMessage', L('Copy Markdown', 'Copiar Markdown'), 'copy', end)}</header>${markdown(m.content, fileNames, project().root)}</section>`,
+        )
+      }
+      end++
+    }
+    const remote = remoteTurns?.[start]
+    if (events.length) html.push(turnActivity(events, start))
+    else if (remote?.events.length && remote.time === c.messages[start].time)
+      html.push(
+        turnActivity(
+          remote.events,
+          start,
+          remote.source || 'proxy',
+          remote.live && end === c.messages.length && c.phase === 'waiting',
+        ),
+      )
+    else if (
+      reply.length &&
+      c.messages[start].role === 'user' &&
+      /^\/(new|clear|reset)$/.test(c.messages[start].content.trim())
+    )
+      html.push(`<div class="turn">${L('Session reset command', 'Comando de reinicio de sesión')}</div>`)
+    else if (reply.length && (end < c.messages.length || c.state === 'completed' || c.state === 'idle'))
+      html.push(
+        `<div class="unreported">${L('Hermes sent no activity details for this reply.', 'Hermes no envió detalles de actividad para esta respuesta.')}
+        ${c.connected && state.toolReport && c.messages[start].role === 'user' ? btn('toolReport', L('Check tools', 'Consultar herramientas'), '', start) : ''}</div>`,
+      )
+    html.push(reply.join(''))
+    showCommands(end)
+    start = end
+  }
+  return html.join('')
+}
+function messages() {
+  const c = chat(),
+    list = $('.transcript')
+  if (!c || !list) return
+  reconnect(c)
+  const bottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80
+  const follow = bottom || !list.dataset.loaded
+  const expanded = $$('details[open]', list).map((d) => d.dataset.index)
+  const refreshActivity = () => {
+    messages()
+    icons()
+  }
+  const canCheck = (state.desktop && window.ipc) || state.chatTools
+  if (canCheck) recoverActivity(c, list, refreshActivity)
+  // Refresh once per completed turn, never per streamed token or word.
+  if (state.fileSearch && c.messages.length && c.state !== 'working' && list.indexed !== c.messages.length) {
+    const count = (list.indexed = c.messages.length)
+    api('fileReferences', { id: c.id })
+      .then((names) => {
+        if (!list.isConnected || list.indexed !== count) return
+        list.fileNames = new Set(names)
+        messages()
+        icons()
+      })
+      .catch(() => {}) // Explicit paths and links still work while the host is offline.
+  }
+  const html = transcript(c, list.remoteTurns, list.fileNames)
+  if (list.dataset.stamp !== `${c.id}:${c.updated}:${html.length}` || list._html !== html) {
+    list.innerHTML =
+      html || `<article>${icon('bot')}<h2>${esc(c.profile)}</h2><p>${esc(project().root)}</p></article>`
+    list._html = html
+    list.dataset.stamp = `${c.id}:${c.updated}:${html.length}`
+    for (const d of $$('details', list)) d.open = expanded.includes(d.dataset.index)
+    list.dataset.loaded = '1'
+  }
+  const model = c.options?.find((o) => o.id === 'model')?.currentValue || c.models?.currentModelId
+  const busy = c.state === 'working' || c.pending.length
+  const queue = c.outbox || []
+  const paused = c.queuePaused && queue.length
+  const pendingChange = Object.keys(c.queued).length
+  const resume = paused && c.connected && !busy && !pendingChange
+  const queueHTML = queue.length
+    ? `<header><strong>${paused ? L('Queue paused', 'Cola en pausa') : L('Queued', 'En cola')} · ${queue.length}</strong>
+    ${resume ? btn('resumeQueue', L('Resume', 'Reanudar')) : ''}</header>
+    <ol>${queue
+      .map(
+        (item) => `<li><span class="clip" title="${esc(item.text)}">${esc(item.text)}</span>
+    ${only('dequeue', L('Remove from queue', 'Quitar de la cola'), 'x', item.id)}</li>`,
+      )
+      .join('')}</ol>`
+    : ''
+  const outbox = $('#queue')
+  if (outbox._html !== queueHTML) outbox.innerHTML = outbox._html = queueHTML
+  const line = $('#progress'),
+    phase = progress(c)
+  line.hidden = !phase
+  if (
+    c.connected &&
+    c.state === 'working' &&
+    c.phase === 'waiting' &&
+    !sending.has(c.id) &&
+    !c.pending.length &&
+    c.messages.at(-1)?.role === 'user'
+  ) {
+    const context = [machine(project()), c.profile, model].filter(Boolean).join(' · ')
+    waitingDetails(line, c, phase, context, list, c.sid && canCheck && refreshActivity)
+  } else {
+    line.tick = null
+    if (line.textContent !== phase) line.textContent = phase
+  }
+  $('#requests').innerHTML =
+    (sendErrors.has(c.id) ? `<p role="alert">${esc(sendErrors.get(c.id))}</p>` : '') +
+    (c.error ? `<p>${esc(c.error)}</p>` : '') +
+    c.pending
+      .map(
+        (r, i) =>
+          `<div><strong>${esc(r.params.toolCall.title)}</strong><pre>${esc(JSON.stringify(r.params.toolCall.rawInput || r.params.toolCall.content || '', null, 2))}</pre>${r.params.options.map((o, j) => btn('reply', o.name, '', `${i}:${j}`)).join('')}</div>`,
+      )
+      .join('')
+  const modelName = esc(model || L('Profile model', 'Modelo del perfil'))
+  const permission = `${commands().permissions[1]}: ${permissionLabel(c)}`
+  const settingsHTML = `<button data-act="model" title="${modelName}" aria-label="${modelName}">${icon('bot')}<span class="clip">${modelName}</span>${icon('chevron-down')}</button>
+    <button data-act="permissions" class="${c.connected && c.yolo ? 'warning' : ''}" title="${permission}" aria-label="${permission}">${icon('shield')}<span class="clip">${permissionLabel(c)}</span>${icon('chevron-down')}</button>`
+  const settings = $('.chat-settings', view)
+  if (settings._html !== settingsHTML) settings.innerHTML = settings._html = settingsHTML
+  const actionsHTML = `${c.connected ? only('enqueue', L('Send to queue', 'Enviar en cola'), 'list-plus') : ''}
+    ${!c.connected ? (busy ? '' : only('retry', L('Reconnect', 'Reconectar'), 'refresh-cw')) : busy ? only('cancel', L('Stop', 'Detener'), 'square') : only('send', L('Send', 'Enviar'), 'arrow-up')}`
+  const actions = $('.send-actions', view)
+  if (actions._html !== actionsHTML) actions.innerHTML = actions._html = actionsHTML
+  const sendButton = $('[data-act=send]', view)
+  if (sendButton) sendButton.disabled = sending.has(c.id) || !!pendingChange || !!queue.length
+  const enqueueButton = $('[data-act=enqueue]', view)
+  if (enqueueButton) enqueueButton.disabled = sending.has(c.id)
+  commandMode()
+  usageBar(
+    $('#usage'),
+    c,
+    `${dot(c)}${esc(status()[c.state])} · ${esc(c.profile)}${pendingChange ? L(' · Change pending', ' · Cambio pendiente') : ''}`,
+  )
+  if (follow) list.scrollTop = list.scrollHeight
+}
+async function toolReport(turn) {
+  const { id, profile } = chat()
+  const host = project().host
+  const gateway = host ? `SSH · ${host}` : L('This Mac', 'Este Mac')
+  const el = form(
+    L('Hermes tools', 'Herramientas de Hermes'),
+    `<section class="tool-report">
+      <h3>${L('Gateway connection', 'Conexión al gateway')}</h3>
+      <p>Gateway: ${esc(gateway)} · ${L('Profile', 'Perfil')}: ${esc(profile)}</p>
+      <p>${L(
+        'If the gateway forwards messages to a remote agent, its provider, terminal and tools may differ. The proxy can omit tool calls.',
+        'Si el gateway reenvía mensajes a un agente remoto, su proveedor, terminal y herramientas pueden ser distintos. El proxy puede omitir las llamadas a herramientas.',
+      )}</p>
+      <div></div></section>`,
+  )
+  const body = $('.tool-report > div', el)
+  if (!state.toolReport) {
+    body.textContent = L(
+      'The running service cannot list tools. When your agents and terminals are idle, choose Service → Restart Background Service on the Mac.',
+      'El servicio actual no puede listar herramientas. Cuando hayas terminado de usar los agentes y las terminales, elige Servicio → Reiniciar servicio en segundo plano en el Mac.',
+    )
+    return
+  }
+  body.textContent = L('Checking the session…', 'Consultando la sesión…')
+  try {
+    const { tools, catalog, servers, calls, provider, terminal } = await api('toolReport', {
+      id,
+      turn: turn ? Number(turn) : undefined,
+    })
+    const names = new Set(Object.values(tools).flat())
+    const listed = new Set(Object.values(catalog || {}).flat())
+    const available = (name) => {
+      if (names.has(name)) return L('Direct', 'Directa')
+      if (listed.has(name)) return L('In catalog', 'En el catálogo')
+      return catalog ? L('Not listed', 'No figura en la sesión') : L('Unconfirmed', 'Sin confirmar')
+    }
+    const groups = (list) =>
+      Object.entries(list)
+        .map(([group, names]) => `<p><strong>${esc(group)}</strong><br>${esc(names.join(', '))}</p>`)
+        .join('') || L('No tools listed', 'Sin herramientas listadas')
+    const result =
+      calls === null
+        ? L(
+            'Hermes could not match this reply to its history. Tool use is unconfirmed.',
+            'No se pudo identificar esta respuesta en el historial de Hermes. El uso de herramientas queda sin confirmar.',
+          )
+        : calls.length
+          ? calls.join(', ')
+          : L(
+              'Hermes has no tool calls recorded for this turn.',
+              'Hermes no tiene llamadas a herramientas registradas para este turno.',
+            )
+    body.innerHTML = `${turn ? `<h3>${L('Recorded for this turn', 'Registro de este turno')}</h3><p>${esc(result)}</p>` : ''}
+      <h3>${L('Gateway profile settings', 'Configuración del perfil del gateway')}</h3>
+      <p>${[provider && `${L('Model provider', 'Proveedor del modelo')}: ${esc(provider)}`, terminal && `Terminal: ${esc(terminal)}`].filter(Boolean).join('<br>')}</p>
+      <h3>${L('Profile web access', 'Acceso web del perfil')}</h3>
+      <p>${L('Web search', 'Búsqueda web')} (web_search): ${available('web_search')}<br>${L('URL extraction', 'Lectura de URL')} (web_extract): ${available('web_extract')}</p>
+      <h3>MCP</h3>${servers.map((s) => `<p>${esc([s.name, s.status, s.count].filter((v) => v != null).join(' · '))}</p>`).join('') || L('No servers listed', 'Sin servidores listados')}
+      <h3>${L('Tools reported by the gateway', 'Herramientas que informa el gateway')}</h3>
+      <p>${L('Availability does not confirm use in a reply.', 'La disponibilidad actual no confirma su uso en una respuesta.')}</p>
+      <details><summary>${L('Direct tools', 'Herramientas directas')} (${names.size})</summary>${groups(tools)}</details>
+      ${catalog ? `<details><summary>${L('Full catalog', 'Catálogo completo')} (${listed.size})</summary>${groups(catalog)}</details>` : `<p>${L('Full catalog unavailable.', 'Catálogo completo no disponible.')}</p>`}`
+  } catch (e) {
+    body.textContent =
+      L('Could not check Hermes tools: ', 'No se pudieron consultar las herramientas de Hermes: ') + e.message
+  }
+}
+function permissions() {
+  const c = chat()
+  if (!c) return
+  const title = commands().permissions[1]
+  if (!c.connected)
+    return form(
+      title,
+      empty(
+        L(
+          'Connect to Hermes to check or change permissions.',
+          'Conéctate a Hermes para consultar o cambiar los permisos.',
+        ),
+      ),
+    )
+  const el = form(
+    title,
+    `<p>${L('Current mode', 'Modo actual')}: <strong>${permissionLabel(c)}</strong> · ${esc(c.profile)}</p>` +
+      select(
+        'permission',
+        L('For this conversation', 'Para esta conversación'),
+        permissionModes(),
+        c.yolo && state.desktop ? 'yolo' : 'profile',
+      ) +
+      `<p id="permission-info"></p>`,
+    async ({ permission }) => {
+      const enabled = permission === 'yolo'
+      mode.disabled = true
+      try {
+        await api('permission', { id: c.id, enabled, confirmed: enabled })
+      } finally {
+        mode.disabled = false
+        await sync(true)
+        $('strong', el).textContent = permissionLabel(state.chats[c.id])
+      }
+    },
+  )
+  const mode = el.elements.permission
+  const update = () => {
+    const enable = mode.value === 'yolo'
+    const apply = $('[type=submit]', el)
+    apply.disabled = state.chats[c.id].yolo === enable
+    apply.textContent = enable ? L('Enable YOLO', 'Activar YOLO') : L('Use profile', 'Usar perfil')
+    const info = $('#permission-info', el)
+    info.className = enable ? 'warning' : 'muted'
+    info.textContent = enable
+      ? L(
+          'Hermes may execute commands and delete files without asking in this chat.',
+          'Hermes puede ejecutar comandos y borrar archivos sin preguntar en este chat.',
+        )
+      : L(
+          'Disable session YOLO and follow the profile’s approval rules.',
+          'Desactiva YOLO en esta sesión y aplica las reglas de aprobación del perfil.',
+        )
+  }
+  mode.onchange = update
+  update()
+}
+function modelPicker() {
+  const c = chat()
+  if (!c) return
+  const opts = (c.options || []).filter((o) => ['model', 'reasoning_effort'].includes(o.id))
+  form(
+    L('Model and reasoning', 'Modelo y razonamiento'),
+    opts
+      .map((o) =>
+        select(
+          o.id,
+          o.id === 'model' ? L('Model', 'Modelo') : L('Reasoning', 'Razonamiento'),
+          o.options.map((v) => [v.value, v.name]),
+          o.currentValue,
+        ),
+      )
+      .join('') || empty(L('No options reported by Hermes.', 'Hermes no informó opciones.')),
+    opts.length
+      ? async (q) => {
+          for (const o of opts)
+            if (q[o.id] !== o.currentValue) await api('configure', { id: c.id, config: o.id, value: q[o.id] })
+          await sync(true)
+        }
+      : null,
+  )
+}
+
+function panel(name) {
+  if (name === 'git') refreshBranches()
+  layout.panel = name
+  layout.rightHidden = false
+  drawer = 'right'
+  geometry()
+  inspector()
+  save()
+}
+function inspector() {
+  right.innerHTML = `<header>${Object.entries(panels())
+    .map(([key, label]) => btn(key, label, '', '', layout.panel === key ? 'active' : ''))
+    .join(
+      '',
+    )}${only('rightPanel', L('Hide', 'Ocultar'), 'panel-right')}</header><section class="scroll" id="panel"></section>`
+  const body = $('#panel')
+  if (!project()) {
+    body.innerHTML = empty(L('Select a project', 'Selecciona un proyecto'))
+    return
+  }
+  if (layout.panel === 'history') {
+    body.innerHTML = `<div class="bar"><input ${literal} id="historySearch" type="search" placeholder="${L('Search history', 'Buscar historial')}" value="${esc(historyQuery)}">${only('archived', L('Archived', 'Archivados'), 'archive')}${only('import', L('Import Hermes sessions', 'Importar sesiones de Hermes'), 'refresh-cw')}</div><div id="historyRows"></div>`
+    $('#historySearch').oninput = (e) => {
+      historyQuery = e.target.value
+      historyRows()
+    }
+    historyRows()
+  } else {
+    body.innerHTML = empty(L('Loading…', 'Cargando…'))
+    const load =
+      layout.panel === 'files'
+        ? files(body, project(), space(), current()?.path, state.fileSearch, save)
+        : git(body, project(), openDiff, refreshChanges, space(), save)
+    load.catch((e) => (body.innerHTML = empty(e.message) + btn('refresh', L('Retry', 'Reintentar'))))
+  }
+  icons()
+}
+async function openFile(path) {
+  const p = project()
+  const existing = space().tabs.find((t) => t.type === 'file' && t.path === path)
+  if (existing) return go(p.id, existing)
+  const closed = space().closed
+  const index = closed.findIndex((t) => t.type === 'file' && t.path === path && t.draft !== t.original)
+  if (index >= 0) return go(p.id, closed.splice(index, 1)[0])
+  const original = await api('read', { project: p.id, path })
+  openTab('file', { path, original, draft: original }, p.id)
+}
+async function openReference(path, webUrl) {
+  const p = project()
+  try {
+    return await openFile(path)
+  } catch (error) {
+    if (!state.fileSearch || !/No such file or directory/.test(error.message)) throw error
+  }
+  const { matches, limited } = await api('files', { project: p.id, query: path })
+  if (project()?.id !== p.id) return
+  const paths = matches.filter((name) => name === path || name.endsWith('/' + path))
+  if (!limited && paths.length === 1) return openFile(paths[0])
+  if (!limited && !paths.length && webUrl) return dispatch('browser', webUrl)
+  if (!limited && !paths.length)
+    return notice(
+      L(`File not found in this project: ${path}`, `Archivo no encontrado en este proyecto: ${path}`),
+    )
+  panel('files')
+  const search = $('#panel .search')
+  search.value = path
+  search.oninput()
+  search.focus()
+}
+function openDiff(path, staged) {
+  const tab = space().tabs.find((t) => t.type === 'diff' && t.path === path && t.staged === staged)
+  go(layout.project, tab || { id: uid(), project: layout.project, type: 'diff', path, staged }, true)
+}
+function lineDraft(line) {
+  const t = current()
+  const ref = `${t.path}:${line}`
+  const chats = sessions().filter((c) => c.project === t.project && !c.archived)
+  const label = L('Add line to chat draft', 'Añadir línea al borrador del chat')
+  if (!chats.length) {
+    const el = form(
+      label,
+      copyField(L('Line reference', 'Referencia de línea'), ref) +
+        btn('chat', L('Start chat', 'Iniciar chat'), 'bot'),
+    )
+    return wireCopy(el)
+  }
+  form(
+    label,
+    `<code>${esc(ref)}</code>` +
+      select(
+        'id',
+        L('Conversation', 'Conversación'),
+        chats.map((c) => [c.id, `${title(c)} · ${c.profile}`]),
+      ) +
+      `<label>${L('Comment', 'Comentario')}<textarea name="note" rows="3" required></textarea></label>`,
+    ({ id, note }) => {
+      if (state.chats[id]?.project !== t.project || state.chats[id].archived)
+        throw Error(L('Chat unavailable', 'Chat no disponible'))
+      openChat(id)
+      const tab = current()
+      tab.draft = (tab.draft ? tab.draft + '\n\n' : '') + `${ref} — ${note.trim()}`
+      promptEditor.set(tab.draft)
+      promptEditor.last().focus()
+      save(150)
+    },
+    L('Add to draft', 'Añadir al borrador'),
+  )
+}
+function refreshChanges() {
+  refreshBranches()
+  inspector()
+  if (!activity && current()?.type === 'diff') showDiff(view, current(), state.fileSearch, save)
+  icons()
+}
+function related() {
+  const p = project()
+  return projects().filter((x) => x.id === p.id || x.parent === p.id)
+}
+function historyRows() {
+  const rows = $('#historyRows')
+  if (!rows || !project()) return
+  const ids = related().map((p) => p.id)
+  const html = sessions()
+    .filter((c) => ids.includes(c.project) && !!c.archived === archived)
+    .map((c) => {
+      const p = state.projects[c.project],
+        open = layout.spaces[p.id]?.tabs.some((t) => t.chat === c.id)
+      return `<div class="history" data-search="${esc(p.root)} ${sessionSearch(c)}">
+   <div class="rail">${dot(c)}${btn('openChat', title(c), '', c.id, 'grow')}${only('rename', L('Rename', 'Renombrar'), 'pencil', c.id)}${only('archive', archived ? L('Restore', 'Restaurar') : L('Archive', 'Archivar'), archived ? 'rotate-ccw' : 'archive', c.id)}</div>
+   <small>${esc(p.name)} · ${esc(c.profile)} ${open ? L(' · Open', ' · Abierto') : ''}</small>
+   <small>${L('Started', 'Inicio')}: ${format(c.started)}</small><small>${L('Last activity', 'Última actividad')}: ${format(c.updated)}</small></div>`
+    })
+    .join('')
+  rows.innerHTML =
+    `<h3>${archived ? L('Archived', 'Archivados') : L('Conversations', 'Conversaciones')}</h3>` +
+    (html || empty(L('No conversations', 'Sin conversaciones')))
+  filtered(rows, historyQuery, '.history')
+  icons()
+}
+async function importHistory() {
+  for (const p of related())
+    for (const profile of p.profiles) await api('history', { project: p.id, profile })
+  await sync(true)
+  notice(L('History updated', 'Historial actualizado'))
+}
+function showActivity() {
+  const values = (key) => [
+    ...new Set(projects().flatMap((p) => (key === 'host' ? [machine(p)] : p.profiles))),
+  ]
+  const filter = (key, label, rows) => select(key, label, [['', L('All', 'Todos')], ...rows], filters[key])
+  view.innerHTML = `<div class="activity">
+ <div class="bar"><h1>${L('Agent Activity', 'Actividad de agentes')}</h1>${only('exitActivity', L('Close', 'Cerrar'), 'x')}</div>
+ <form id="filters">${input('query', L('Search', 'Buscar'), filters.query, 'type="search"')}${filter('state', L('Status', 'Estado'), Object.entries(status()))}${filter(
+   'project',
+   L('Project', 'Proyecto'),
+   projects().map((p) => [p.id, p.name]),
+ )}${filter('profile', L('Profile', 'Perfil'), values('profile'))}${filter('host', L('Host', 'Servidor'), values('host'))}${btn('reset', L('Reset', 'Limpiar'), 'rotate-ccw')}</form>
+ <div id="activityRows"></div></div>`
+  $('#filters').onsubmit = (e) => e.preventDefault()
+  $('#filters').oninput = (e) => {
+    filters = Object.fromEntries(new FormData(e.currentTarget))
+    activityRows()
+  }
+  activityRows()
+}
+function activityRows() {
+  const rows = sessions()
+    .filter((c) => !c.archived)
+    .map((c) => {
+      const p = state.projects[c.project]
+      if (
+        (filters.state && filters.state !== c.state) ||
+        (filters.project && ![p.id, p.parent].includes(filters.project)) ||
+        (filters.profile && filters.profile !== c.profile) ||
+        (filters.host && filters.host !== machine(p))
+      )
+        return ''
+      return `<button class="sessionRow" data-act="openChat" data-val="${esc(c.id)}" data-search="${sessionSearch(c)}"><span>${dot(c)}${esc(status()[c.state])}</span>
+   <span><strong>${esc(title(c))}</strong><small>${esc(p.name)} · ${esc(p.root)}</small></span><span>${esc(c.profile)}<small>${esc(machine(p))}</small></span><small>${format(c.updated)}</small></button>`
+    })
+    .join('')
+  const list = $('#activityRows')
+  list.innerHTML = rows
+  filtered(list, filters.query || '')
+  const count = $$('.sessionRow:not([hidden])', list).length
+  const unit = count === 1 ? L('session', 'sesión') : L('sessions', 'sesiones')
+  list.insertAdjacentHTML('afterbegin', `<h3>${count} ${unit}</h3>`)
+  if (!count) list.innerHTML += empty(L('No matching sessions', 'Sin sesiones coincidentes'))
+}
+function installation(index) {
+  const parent = $('form.settings', modal)
+  const list = parent.installations
+  const saved = list[index]
+  const el = form(
+    L('Configure Hermes', 'Configurar Hermes'),
+    input(
+      'name',
+      L('Installation name', 'Nombre de la instalación'),
+      saved?.name || (!list.length ? machine({}) : ''),
+    ) +
+      input(
+        'host',
+        L('SSH destination (empty for this Mac)', 'Destino SSH (vacío para este Mac)'),
+        saved?.host || '',
+        'placeholder="user@host"',
+      ) +
+      input('exe', L('Hermes executable', 'Ejecutable de Hermes'), saved?.exe || 'hermes') +
+      select(
+        'profile',
+        L('Default profile', 'Perfil predeterminado'),
+        saved?.profiles || ['default'],
+        saved?.profile,
+      ) +
+      `<label class="check"><input name="preferred" type="checkbox" ${!list.length || index === 0 ? 'checked' : ''}>${L('Use for new projects', 'Usar en proyectos nuevos')}</label>` +
+      `<div class="rail">${btn('validate', L('Validate configuration', 'Validar configuración'), 'refresh-cw')}${saved ? btn('removeInstallation', L('Remove', 'Quitar'), 'archive') : ''}</div>
+    <section class="diagnostic" aria-live="polite"></section>
+    <small>${L('Checks the executable, profiles and ACP on the selected host. No message is sent to a model.', 'Comprueba el ejecutable, los perfiles y ACP en el equipo seleccionado. No se envían mensajes al modelo.')}</small>`,
+    async (q) => {
+      if (!q.name.trim()) throw Error(L('Enter a name', 'Ingresa un nombre'))
+      if (!verified) await check()
+      if (!el.isConnected || !verified) return
+      const entry = {
+        name: q.name.trim(),
+        host: q.host,
+        exe: verified.exe,
+        profile: el.elements.profile.value,
+        profiles: verified.profiles,
+        version: verified.version,
+        model: verified.model,
+      }
+      if (saved) list.splice(index, 1)
+      list.splice(q.preferred ? 0 : index || list.length, 0, entry)
+      drawInstallations(parent)
+    },
+    L('Apply', 'Aplicar'),
+  )
+  let verified,
+    attempt = 0
+  const report = $('.diagnostic', el),
+    validate = $('[data-act=validate]', el)
+  const reset = () => {
+    attempt++
+    verified = null
+    report.textContent = ''
+    $('output', el).textContent = ''
+    validate.disabled = false
+  }
+  for (const key of ['host', 'exe', 'profile']) el.elements[key].oninput = reset
+  async function check() {
+    reset()
+    const current = attempt
+    validate.disabled = true
+    const q = Object.fromEntries(new FormData(el))
+    report.textContent = L('Checking Hermes…', 'Comprobando Hermes…')
+    try {
+      const found = await api('profiles', q)
+      if (current !== attempt)
+        throw Error(
+          L('Configuration changed. Validate again.', 'La configuración cambió. Vuelve a validarla.'),
+        )
+      el.elements.profile.innerHTML = options(found.profiles, q.profile)
+      const result = await api('validate', {
+        host: q.host,
+        exe: found.exe,
+        profile: el.elements.profile.value,
+      })
+      if (current !== attempt)
+        throw Error(
+          L('Configuration changed. Validate again.', 'La configuración cambió. Vuelve a validarla.'),
+        )
+      verified = result
+      report.innerHTML = `<strong class="added">${icon('check')} ${L('ACP check passed', 'Verificación de ACP correcta')}</strong><small>${esc(result.version)}</small><code>${esc(result.exe)}</code><small>${L('Profiles', 'Perfiles')}: ${esc(result.profiles.join(', '))}</small><small>${L('Default model', 'Modelo predeterminado')}: ${esc(result.model || '—')}</small>`
+      icons()
+    } catch (e) {
+      if (current === attempt) report.textContent = ''
+      throw e
+    } finally {
+      if (current === attempt) validate.disabled = false
+    }
+  }
+  validate.onclick = () => check().catch((e) => ($('output', el).textContent = e.message))
+  if (saved)
+    $('[data-act=removeInstallation]', el).onclick = () => {
+      list.splice(index, 1)
+      drawInstallations(parent)
+      back()
+    }
+}
+function drawInstallations(el) {
+  const list = el.installations
+  $('#installations', el).innerHTML =
+    list
+      .map(
+        (i, n) =>
+          `<button type="button" data-act="installation" data-val="${n}">${icon(i.host ? 'server' : 'laptop')}<span><b>${esc(i.name)}</b> ${n === 0 ? L('· Default', '· Predeterminada') : ''}<small>${esc(machine(i))} · ${esc(i.profile)} · ${esc(i.model)}</small><code>${esc(i.exe)}</code></span>${icon('pencil')}</button>`,
+      )
+      .join('') +
+    btn(
+      'installation',
+      list.length ? L('Add installation', 'Agregar instalación') : L('Configure Hermes', 'Configurar Hermes'),
+      'plus',
+    )
+  if (el.isConnected) icons()
+}
+window.addEventListener('ade-settings', () => {
+  if (state?.desktop && !modal.open) settings()
+})
+window.addEventListener('ade-icon', ({ detail }) => {
+  const result = $('#iconResult', modal)
+  if (result)
+    result.textContent = detail
+      ? L(
+          'Icon restored. If hidden, check System Settings → Menu Bar.',
+          'Icono restaurado. Si sigue oculto, revisa Ajustes del Sistema → Barra de menús.',
+        )
+      : L(
+          'Could not restore the icon. Reopen Hermes ADE.',
+          'No se pudo restaurar el icono. Vuelve a abrir Hermes ADE.',
+        )
+})
+function checkNotifications(request = false) {
+  const section = $('#pref-notifications', modal)
+  if (!modal.open || !section || section.hidden || !window.ipc || !state.desktop) return
+  if (section.dataset.testing) return
+  $('#permissionStatus', section).textContent = request
+    ? L('Waiting for macOS…', 'Esperando a macOS…')
+    : L('Checking…', 'Comprobando…')
+  $('#requestNotifications', section).disabled = true
+  $('#refreshNotifications', section).disabled = true
+  $('#testNotification', section).disabled = true
+  window.ipc.postMessage(request ? 'notifications:request' : 'notifications:status')
+}
+window.addEventListener('ade-notifications', ({ detail }) => {
+  const section = $('#pref-notifications', modal)
+  if (!section || !$('#permissionStatus', section)) return
+  const test = $('#testNotification', section)
+  delete section.dataset.testing
+  $('#refreshNotifications', section).disabled = false
+  if (detail === 'sent' || detail === 'failed') {
+    test.disabled = false
+    $('#testResult', section).textContent =
+      detail === 'sent'
+        ? L('Test notification sent to macOS.', 'Notificación de prueba enviada a macOS.')
+        : L(
+            'Test failed. Check macOS settings and try again.',
+            'La prueba falló. Revisa los ajustes de macOS e inténtalo de nuevo.',
+          )
+    return
+  }
+  test.disabled = !['allowed', 'quiet'].includes(detail)
+  if (test.disabled) $('#testResult', section).textContent = ''
+  const labels = {
+    allowed: L('Allowed', 'Permitidas'),
+    quiet: L('Allowed, banners off', 'Permitidas, sin avisos en pantalla'),
+    denied: L('Denied', 'Denegadas'),
+    undetermined: L('Not requested', 'Sin solicitar'),
+  }
+  $('#permissionStatus', section).textContent = labels[detail] || L('Unavailable', 'No disponible')
+  const button = $('#requestNotifications', section)
+  button.hidden = ['allowed', 'quiet', 'denied'].includes(detail)
+  button.disabled = false
+  $('#notificationHelp', section).textContent =
+    detail === 'denied' || detail === 'quiet'
+      ? L(
+          'Open System Settings → Notifications → Hermes ADE Alerts and enable notifications and banners.',
+          'Abre Ajustes del Sistema → Notificaciones → Hermes ADE Alerts y activa las notificaciones y los avisos en pantalla.',
+        )
+      : L(
+          'macOS also controls banners and sounds for Hermes ADE Alerts.',
+          'macOS también controla los avisos y sonidos de Hermes ADE Alerts.',
+        )
+})
+window.addEventListener('focus', () => checkNotifications())
+window.addEventListener('ade-tray', (event) => {
+  if (!state?.desktop || modal.open) return
+  if (event.detail === 'clear') {
+    sessions().forEach(markRead)
+    sidebar()
+    icons()
+  } else if (event.detail === 'completed') {
+    const latest = sessions().find(unread)
+    if (latest) openChat(latest.id)
+  } else if (['activity', 'attention'].includes(event.detail)) {
+    safe(dispatch)(event.detail)
+  }
+})
+modal.addEventListener('close', () => {
+  if (layout && !modal.open) applyTheme(layout.theme)
+})
+function settings(initial = 'general') {
+  const keys = bindings()
+  const native = state.desktop && window.ipc
+  const sections = [
+    [
+      'general',
+      'General',
+      'settings',
+      select(
+        'lang',
+        L('Language', 'Idioma'),
+        [
+          ['en', 'English'],
+          ['es', 'Español'],
+        ],
+        document.documentElement.lang,
+      ) +
+        (native
+          ? `<div class="setting-line native-setting"><span>${L('Menu bar icon', 'Icono de la barra de menús')}<small id="iconResult" role="status">${L('Restore the winged H if it disappears.', 'Recupera la H alada si desaparece.')}</small></span>
+          <button type="button" id="restoreIcon">${icon('refresh-cw')}${L('Restore icon', 'Restaurar icono')}</button></div>`
+          : '') +
+        (window.adeVersion
+          ? `<div class="setting-line"><span>Hermes ADE</span><span>v${esc(window.adeVersion)}</span></div>`
+          : '') +
+        `<div class="setting-line"><span>${L('Background service', 'Servicio en segundo plano')}<small>hermes-aded · ${L('Protocol', 'Protocolo')} v${esc(state.version)}</small></span><span class="added">${dot({ state: 'completed' })}${L('Running', 'Activo')}</span></div>` +
+        (state.desktop ? '' : btn('forget', L('Sign out', 'Cerrar sesión'))),
+    ],
+    [
+      'notifications',
+      L('Notifications', 'Notificaciones'),
+      'bell',
+      `<label class="setting-line"><span>${L('Agent notifications', 'Notificaciones de agentes')}<small>${L('Notify me when an agent finishes or needs attention, even when the window is hidden.', 'Avisarme cuando un agente termine o necesite atención, incluso con la ventana oculta.')}</small></span>
+      <input role="switch" type="checkbox" name="alerts" ${layout.alerts !== false ? 'checked' : ''}></label>` +
+        `<label class="setting-line"><span>${L('Notification sound', 'Sonido de notificaciones')}<small>${L('Play the default macOS sound when an agent notification arrives.', 'Reproducir el sonido predeterminado de macOS al recibir una notificación de agente.')}</small></span>
+        <input role="switch" type="checkbox" name="alertSound" ${layout.alertSound !== false ? 'checked' : ''}></label>` +
+        (native
+          ? `<div class="setting-line native-setting"><span>${L('macOS permission', 'Permiso de macOS')}<small role="status" id="permissionStatus"></small></span>
+        <button type="button" id="refreshNotifications">${icon('refresh-cw')}${L('Refresh', 'Actualizar')}</button></div>
+        <p id="notificationHelp"></p>
+        <div class="notification-actions">
+          <button type="button" class="primary" id="requestNotifications" disabled>${L('Request permission', 'Solicitar permiso')}</button>
+          <button type="button" id="testNotification" disabled>${icon('bell')}${L('Send test notification', 'Enviar notificación de prueba')}</button>
+          <button type="button" id="notificationSettings">${icon('external-link')}${L('Open System Settings', 'Abrir Ajustes del Sistema')}</button>
+        </div><small id="testResult" role="status"></small>`
+          : `<p>${L('Open Hermes ADE on the Mac to manage notification permissions.', 'Abre Hermes ADE en el Mac para gestionar los permisos de notificaciones.')}</p>`),
+    ],
+    [
+      'appearance',
+      L('Appearance', 'Apariencia'),
+      'palette',
+      `<p>${L('Preview a theme across the workspace. Save to keep it.', 'Prueba un tema en todo el espacio de trabajo. Guarda para conservarlo.')}</p>${themePicker()}`,
+    ],
+    state.desktop && [
+      'hermes',
+      'Hermes',
+      'bot',
+      `<p>${L('Installations for new projects. Existing projects keep their host and executable.', 'Instalaciones para proyectos nuevos. Los existentes conservan su equipo y ejecutable.')}</p><div id="installations"></div>`,
+    ],
+    [
+      'terminal',
+      'Terminal',
+      'terminal',
+      input('font', L('Font family', 'Familia tipográfica'), layout.font || '', 'placeholder="Menlo"') +
+        select(
+          'fontSize',
+          L('Font size', 'Tamaño de letra'),
+          [11, 12, 13, 14, 15, 16, 18, 20, 22, 24].map((n) => [String(n), `${n} px`]),
+          String(layout.fontSize || 13),
+        ) +
+        `<pre class="font-preview"><span>$</span> ~/hermes  <span> main </span> git status\n╰─  src/    README.md</pre>
+      <small>${L('Nerd Font symbols are included for shell prompts.', 'Incluye símbolos de Nerd Fonts para el prompt de la terminal.')}</small>`,
+    ],
+    [
+      'keys',
+      commands().keys[1],
+      'keyboard',
+      `<div class="field-row"><label><input ${literal} name="search" type="search" placeholder="${L('Search shortcuts', 'Buscar atajos')}" aria-label="${L('Search shortcuts', 'Buscar atajos')}"></label>${btn('defaults', L('Reset defaults', 'Restaurar valores'), 'rotate-ccw')}</div>
+      <div class="keylist">${Object.entries(commands())
+        .map(
+          ([k, [, name]]) =>
+            `<div class="key-row"><label>${esc(name)}<input ${literal} name="${k}" readonly value="${esc(keys[k])}" placeholder="${L('None', 'Ninguno')}"></label>
+            <button type="button" class="only" data-edit-key="${k}" title="${L('Edit', 'Editar')}" aria-label="${L('Edit', 'Editar')} ${esc(name)}">${icon('pencil')}</button>
+            <button type="button" class="only" data-clear-key="${k}" title="${L('Clear shortcut', 'Borrar atajo')}" aria-label="${L('Clear shortcut', 'Borrar atajo')}: ${esc(name)}">${icon('x')}</button></div>`,
+        )
+        .join('')}</div>`,
+    ],
+    [
+      'devices',
+      L('Web & devices', 'Web y dispositivos'),
+      'monitor-smartphone',
+      state.desktop
+        ? deviceFields()
+        : copyField(L('Private web URL', 'URL web privada'), location.origin) + installHelp(),
+    ],
+  ].filter(Boolean)
+  const search = L('Search settings', 'Buscar ajustes')
+  const fields = `<div class="preferences">
+    <div class="pref-nav"><input ${literal} type="search" aria-label="${search}" placeholder="${search}">
+    ${sections.map(([id, name, glyph]) => `<button type="button" data-section="${id}">${icon(glyph)}${name}</button>`).join('')}</div>
+    <div class="pref-body">${sections.map(([id, name, , content]) => `<section hidden id="pref-${id}"><h2>${name}</h2>${content}</section>`).join('')}
+    <p hidden class="no-results">${L('No matching settings', 'Sin ajustes coincidentes')}</p></div></div>`
+  const el = form(L('Settings', 'Ajustes'), fields, (q) => {
+    if (state.desktop) layout.installations = el.installations
+    layout.keys = keys
+    layout.theme = el.theme
+    layout.font = q.font.trim()
+    layout.fontSize = Number(q.fontSize)
+    layout.alerts = !!q.alerts
+    layout.alertSound = !!q.alertSound
+    layout.lang = q.lang
+    language(q.lang)
+    drawer = ''
+    render()
+    save()
+  })
+  el.classList.add('settings')
+  if (native) {
+    $('#restoreIcon', el).onclick = () => window.ipc.postMessage('restore-icon')
+    $('#requestNotifications', el).onclick = () => checkNotifications(true)
+    $('#refreshNotifications', el).onclick = () => checkNotifications()
+    $('#testNotification', el).onclick = () => {
+      $('#pref-notifications', el).dataset.testing = 'true'
+      $('#testNotification', el).disabled = true
+      $('#refreshNotifications', el).disabled = true
+      $('#testResult', el).textContent = L('Sending test…', 'Enviando prueba…')
+      window.ipc.postMessage(
+        $('[name=alertSound]', el).checked ? 'notifications:test-sound' : 'notifications:test-silent',
+      )
+    }
+    $('#notificationSettings', el).onclick = () => window.ipc.postMessage('notifications:settings')
+  }
+  setupThemes(el)
+  if (state.desktop)
+    el.loadNetwork = setupDevices(
+      el,
+      () => state,
+      () => sync(true),
+    )
+  else wireCopy($('#pref-devices', el))
+  const nav = $('.pref-nav', el)
+  const buttons = $$('button', nav)
+  function show(id) {
+    if (id === 'devices' && el.loadNetwork && !$('#network', el).textContent) el.loadNetwork()
+    for (const b of buttons) {
+      const active = b.dataset.section === id
+      b.setAttribute('aria-pressed', String(active))
+      $('#pref-' + b.dataset.section, el).hidden = !active
+    }
+    $('.no-results', el).hidden = !!id
+    $('.pref-body', el).scrollTop = 0
+    if (id === 'notifications' && native) checkNotifications()
+  }
+  for (const b of buttons) b.onclick = () => show(b.dataset.section)
+  const searchBox = $('input', nav)
+  searchBox.oninput = () => {
+    for (const b of buttons)
+      b.dataset.search =
+        $('#pref-' + b.dataset.section, el).textContent +
+        (b.dataset.section === 'devices' ? ' Tailscale Tailnet QR URL PWA' : '')
+    filtered(nav, searchBox.value, 'button')
+    show(buttons.find((b) => !b.hidden)?.dataset.section)
+  }
+  searchBox.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      buttons.find((b) => !b.hidden)?.focus()
+    }
+  }
+  const preview = $('.font-preview', el)
+  const refreshFont = () => {
+    preview.style.fontFamily = terminalFont(el.elements.font.value)
+    preview.style.fontSize = `${el.elements.fontSize.value}px`
+  }
+  el.elements.font.oninput = el.elements.fontSize.onchange = refreshFont
+  refreshFont()
+  shortcuts(el, keys)
+  show(initial)
+  if (state.desktop) {
+    el.installations = structuredClone(
+      layout.installations ?? [
+        ...new Map(
+          projects().map((p) => [
+            p.host + '\n' + p.exe,
+            { name: machine(p), host: p.host, exe: p.exe, profile: p.profile, profiles: p.profiles },
+          ]),
+        ).values(),
+      ],
+    )
+    drawInstallations(el)
+  }
+}
+const positions = Array.from({ length: 9 }, (_, i) => i + 1)
+const commands = () => ({
+  palette: ['⌘K', L('Command palette', 'Paleta de comandos')],
+  file: ['⌘P', L('Open file', 'Abrir archivo')],
+  find: ['⌘F', L('Find', 'Buscar')],
+  activity: ['⌘⇧A', L('Agent Activity', 'Actividad de agentes')],
+  attention: ['⌘⇧J', L('Next request', 'Siguiente solicitud')],
+  history: ['⌘⇧H', panels().history],
+  left: ['⌘B', L('Toggle projects', 'Mostrar u ocultar proyectos')],
+  rightPanel: ['⌘L', L('Toggle inspector', 'Mostrar u ocultar inspector')],
+  worktree: ['⌘⇧N', L('New worktree and branch', 'Nuevo worktree y rama')],
+  settings: ['⌘,', L('Settings', 'Ajustes')],
+  keys: ['⌘⇧/', L('Keyboard shortcuts', 'Atajos de teclado')],
+  choose: ['⌘T', L('New tab', 'Nueva pestaña')],
+  chat: ['⌘N', types().chat[0]],
+  close: ['⌘W', L('Close tab', 'Cerrar pestaña')],
+  reopen: ['⌘⇧T', L('Reopen tab', 'Reabrir pestaña')],
+  next: ['⌃Tab', L('Next tab', 'Pestaña siguiente')],
+  previous: ['⌃⇧Tab', L('Previous tab', 'Pestaña anterior')],
+  ...Object.fromEntries(positions.map((n) => [`tab${n}`, [`⌥${n}`, L(`Tab ${n}`, `Pestaña ${n}`)]])),
+  ...Object.fromEntries(
+    positions.map((n) => [`altTab${n}`, [`⌘${n}`, L(`Tab ${n} (alternate)`, `Pestaña ${n} (alternativo)`)]]),
+  ),
+  ...Object.fromEntries(positions.map((n) => [`project${n}`, [`⌃${n}`, L(`Project ${n}`, `Proyecto ${n}`)]])),
+  right: ['⌘D', L('Split right', 'Dividir a la derecha')],
+  down: ['⌘⇧D', L('Split down', 'Dividir hacia abajo')],
+  focus: ['⌘⇧I', L('Focus composer', 'Escribir mensaje')],
+  model: ['⌘⇧M', L('Change model', 'Cambiar modelo')],
+  permissions: ['⌘⇧Y', L('Permissions', 'Permisos')],
+  save: ['⌘S', L('Save file', 'Guardar archivo')],
+})
+function chord(e) {
+  const key = /^Digit\d$/.test(e.code)
+    ? e.code.at(-1)
+    : e.code === 'Slash'
+      ? '/'
+      : e.key.length === 1
+        ? e.key.toUpperCase()
+        : e.key
+  return (
+    (e.metaKey ? '⌘' : '') + (e.ctrlKey ? '⌃' : '') + (e.altKey ? '⌥' : '') + (e.shiftKey ? '⇧' : '') + key
+  )
+}
+function bindings() {
+  const saved = { ...layout.keys }
+  // Older clients persisted every default when saving any preference.
+  for (const n of positions) {
+    if (`altTab${n}` in saved) continue
+    if (saved[`project${n}`] === `⌘${n}`) delete saved[`project${n}`]
+    const taken = Object.values(saved)
+    if (taken.includes(`⌘${n}`)) saved[`altTab${n}`] = ''
+    if (taken.includes(`⌃${n}`)) saved[`project${n}`] ??= ''
+  }
+  return { ...Object.fromEntries(Object.entries(commands()).map(([k, [v]]) => [k, v])), ...saved }
+}
+function shortcuts(el, keys) {
+  const list = $('.keylist', el)
+  el.elements.search.oninput = (e) => filtered(list, e.target.value, '.key-row')
+  function assign(key, value) {
+    keys[key] = el.elements.namedItem(key).value = value
+    $('output', el).textContent = ''
+  }
+  function capture(e, k, root, update) {
+    if (e.key === 'Escape' || (e.key === 'Tab' && !e.ctrlKey)) return
+    e.preventDefault()
+    e.stopPropagation()
+    const clear = ['Delete', 'Backspace'].includes(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey
+    if (
+      !clear &&
+      ((!e.metaKey && !e.ctrlKey && !e.altKey) || ['Meta', 'Shift', 'Alt', 'Control'].includes(e.key))
+    )
+      return
+    const value = clear ? '' : chord(e),
+      other = value && Object.keys(commands()).find((key) => key !== k && keys[key] === value)
+    $('output', root).textContent = other
+      ? `${L('Already used by', 'Ya asignado a')}: ${commands()[other][1]}`
+      : ''
+    if (!other) update(value)
+    if (root !== el) $('[type=submit]', root).disabled = !!other
+  }
+  list.onkeydown = (e) => {
+    if (e.target.matches('input')) capture(e, e.target.name, el, (value) => assign(e.target.name, value))
+  }
+  list.onclick = (e) => {
+    const button = e.target.closest('button')
+    if (!button) return
+    const { editKey: k, clearKey } = button.dataset
+    if (clearKey) return assign(clearKey, '')
+    const dialog = form(
+      commands()[k][1],
+      `<p>${L('Press a shortcut with ⌘, ⌃ or ⌥. Press Delete to clear it.', 'Pulsa una combinación con ⌘, ⌃ u ⌥. Pulsa Suprimir para borrar el atajo.')}</p>
+      <input name="binding" readonly aria-label="${L('Shortcut', 'Atajo')}" placeholder="${L('None', 'Ninguno')}" value="${esc(keys[k])}">`,
+      (q) => assign(k, q.binding),
+      L('Apply', 'Aplicar'),
+    )
+    const field = dialog.elements.binding
+    field.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        $('[type=submit]', dialog).click()
+      } else capture(e, k, dialog, (value) => (field.value = value))
+    }
+  }
+  $('[data-act=defaults]', el).onclick = () => {
+    for (const [key, [val]] of Object.entries(commands())) keys[key] = el.elements.namedItem(key).value = val
+    $('output', el).textContent = ''
+  }
+}
+const choices = () =>
+  `<div class="choices">${Object.entries(types())
+    .map(([key, [label, glyph]]) => btn(key, label, glyph))
+    .join('')}</div>`
+function chooser(palette = false) {
+  const keys = bindings()
+  const queue = $('#controls [data-act=enqueue]:not([hidden]):enabled')
+  const rows = Object.entries(commands())
+    .filter(([k]) => k !== 'palette' && !/\d$/.test(k))
+    .map(
+      ([k, [, name]]) =>
+        `<button type="button" data-act="${k}">${esc(name)}<kbd>${esc(keys[k])}</kbd></button>`,
+    )
+    .join('')
+  const el = form(
+    commands()[palette ? 'palette' : 'choose'][1],
+    palette
+      ? `<input ${literal} type="search" placeholder="${L('Search commands and projects', 'Buscar comandos y proyectos')}"><div class="choices">${projects()
+          .map((p) => btn('project', p.name, 'folder', p.id))
+          .join(
+            '',
+          )}${rows}${queue ? btn('enqueue', queue.title) : ''}${btn('add', L('Add project', 'Agregar proyecto'))}${btn('terminal', 'Terminal')}${btn('browser', types().browser[0])}</div>`
+      : choices(),
+  )
+  const list = $('.choices', el)
+  if (palette) $('input', el).oninput = (e) => filtered(list, e.target.value)
+  else $('button', list).focus()
+  el.onkeydown = (e) => {
+    if (e.isComposing) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      return modal.close()
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return
+    e.preventDefault()
+    const items = $$('button:not([hidden])', list)
+    const i = items.indexOf(document.activeElement)
+    if (e.key === 'Enter') items[Math.max(0, i)]?.click()
+    else items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
+  }
+}
+function dispatch(action, value) {
+  if (
+    [
+      'discover',
+      'browseDirectory',
+      'defaults',
+      'refreshUrl',
+      'backUrl',
+      'validate',
+      'removeInstallation',
+    ].includes(action)
+  )
+    return
+  if (action === 'dismiss' && back()) return
+  if (action === 'installation') return installation(value === '' ? undefined : Number(value))
+  if (action === 'configureHermes') {
+    settings('hermes')
+    return installation($('form.settings', modal).installations.length ? 0 : undefined)
+  }
+  if (modal.open) modal.close()
+  if (action === 'dismiss') return
+  if (action === 'reloadUI') return window.adeExit('reload')
+  if (/^project[1-9]$/.test(action)) {
+    const row = $$('[data-project]', left)[Number(action.at(-1)) - 1]
+    if (row) go(row.dataset.project)
+    return
+  }
+  if (/^(tab|altTab)[1-9]$/.test(action)) {
+    const tab = project() && space().tabs[Number(action.at(-1)) - 1]
+    if (tab) go(layout.project, tab)
+    return
+  }
+  if (
+    !project() &&
+    ![
+      'add',
+      'project',
+      'settings',
+      'palette',
+      'keys',
+      'activity',
+      'exitActivity',
+      'left',
+      'rightPanel',
+      'forget',
+    ].includes(action)
+  )
+    return addProject()
+  if (action in panels()) return panel(action)
+  switch (action) {
+    case 'add':
+      return addProject()
+    case 'addToGroup':
+      return addProject(value)
+    case 'toggleGroup':
+    case 'toggleProject':
+      return toggleProjects(action, value)
+    case 'copyRef':
+      return copyRef(value)
+    case 'renameGroup':
+      return form(
+        L('Rename group', 'Renombrar grupo'),
+        input('name', L('Group name', 'Nombre del grupo'), value),
+        async (q) => {
+          await api('renameGroup', { group: value, name: q.name })
+          if (layout.collapsedGroups?.includes(value)) {
+            setCollapsed(layout, 'collapsedGroups', value, false)
+            setCollapsed(layout, 'collapsedGroups', q.name.trim(), true)
+            save()
+          }
+          await sync(true)
+        },
+      )
+    case 'worktree':
+      return newChat(state.projects[value || project().parent || project().id], true)
+    case 'project':
+      return go(value)
+    case 'projectSettings':
+      return projectSettings(value)
+    case 'choose':
+      return chooser()
+    case 'palette':
+      return chooser(true)
+    case 'keys':
+      return settings('keys')
+    case 'settings':
+      return settings()
+    case 'activity':
+      activity = true
+      drawer = ''
+      return render()
+    case 'exitActivity':
+      activity = false
+      return render()
+    case 'reset':
+      filters = {}
+      return showActivity()
+    case 'attention': {
+      const pending = sessions().filter((c) => !c.archived && c.state === 'attention')
+      if (pending.length) return openChat(pending[(pending.indexOf(chat()) + 1) % pending.length].id)
+      return notice(L('No pending requests', 'Sin solicitudes pendientes'))
+    }
+    case 'left':
+      return toggle('left')
+    case 'rightPanel':
+      return toggle('right')
+    case 'copySession':
+      return copySession(state.chats[value])
+    case 'tab':
+      return go(
+        layout.project,
+        space().tabs.find((t) => t.id === value),
+      )
+    case 'close':
+      return closeTab(value || undefined)
+    case 'reopen':
+      return reopen()
+    case 'next':
+    case 'previous': {
+      const tabs = space().tabs
+      if (tabs.length)
+        return go(
+          layout.project,
+          tabs[(tabs.indexOf(current()) + tabs.length + (action === 'next' ? 1 : -1)) % tabs.length],
+        )
+      return
+    }
+    case 'terminal': {
+      const id = project().id
+      return startShell(id).then((tree) => openTab('terminal', { tree, focus: tree.id }, id))
+    }
+    case 'right':
+    case 'down':
+    case 'restartPane':
+      return pane(action, value)
+    case 'closePane':
+      if (leaves(current().tree).length === 1) return closeTab()
+      return confirmAction(
+        L('Stop shell?', '¿Detener la consola?'),
+        L('Running commands may be interrupted.', 'Se pueden interrumpir los comandos en ejecución.'),
+        () => pane(action, value),
+        L('Stop', 'Detener'),
+      )
+    case 'browser':
+      return openTab('browser', { url: value || '', visited: [] })
+    case 'file':
+      if (!state.fileSearch) return dispatch('filePath')
+      panel('files')
+      $('#panel .search').focus()
+      return
+    case 'filePath':
+      return form(
+        commands().file[1],
+        input('path', L('Project-relative path', 'Ruta relativa al proyecto')) +
+          btn('files', L('Browse files', 'Explorar archivos'), 'folder'),
+        (q) => openFile(q.path),
+        L('Open', 'Abrir'),
+      )
+    case 'openFile':
+      return openFile(value)
+    case 'lineDraft':
+      return lineDraft(value)
+    case 'refresh':
+      return refreshChanges()
+    case 'save':
+      return $('#saveFile')?.click()
+    case 'find':
+      return form(
+        commands().find[1],
+        input('query', L('Text', 'Texto')),
+        (q) => {
+          const text = $('.source textarea')
+          if (!text) {
+            window.find(q.query)
+            return
+          }
+          const i = text.value.indexOf(q.query, text.selectionEnd)
+          if (i < 0) throw Error(L('No match', 'Sin coincidencias'))
+          modal.close()
+          text.focus()
+          text.setSelectionRange(i, i + q.query.length)
+        },
+        commands().find[1],
+      )
+    case 'chat':
+      return newChat()
+    case 'openChat':
+      return openChat(value)
+    case 'focus':
+      return $('#prompt')?.focus()
+    case 'model':
+      return modelPicker()
+    case 'quotas':
+      return showUsage(chat(), $('#usage'))
+    case 'toolReport':
+      return toolReport(value)
+    case 'permissions':
+      return permissions()
+    case 'send':
+      return send()
+    case 'enqueue':
+      return send(true)
+    case 'dequeue':
+      return api('dequeue', { id: chat().id, item: value }).then(() => sync(true))
+    case 'resumeQueue':
+    case 'retry':
+    case 'cancel':
+      return api(action, { id: chat().id }).then(() => sync(true))
+    case 'reply': {
+      const [i, j] = value.split(':'),
+        c = chat(),
+        r = c.pending[i]
+      return api('reply', { id: c.id, request: r.id, option: r.params.options[j].optionId }).then(() =>
+        sync(true),
+      )
+    }
+    case 'import':
+      return importHistory()
+    case 'archived':
+      archived = !archived
+      return historyRows()
+    case 'rename':
+      return form(
+        L('Rename conversation', 'Renombrar conversación'),
+        input('title', L('Title', 'Título'), title(state.chats[value])),
+        async (q) => {
+          await api('rename', { id: value, ...q })
+          await sync(true)
+        },
+      )
+    case 'archive':
+      return api('archive', { id: value, archived: !state.chats[value].archived }).then(async () => {
+        await sync(true)
+        const c = state.chats[value],
+          s = layout.spaces[c.project]
+        if (c.archived && s) {
+          s.tabs = s.tabs.filter((t) => t.chat !== value)
+          if (!s.tabs.some((t) => t.id === s.active)) s.active = s.tabs[0]?.id
+          save()
+          render()
+        }
+      })
+    case 'forget':
+      localStorage.removeItem('ade-device')
+      return location.reload()
+  }
+}
+document.addEventListener(
+  'click',
+  safe((e) => {
+    const b = e.target.closest('[data-act]')
+    if (b?.dataset.act === 'copyCode' || b?.dataset.act === 'copyMessage') {
+      const source =
+        b.dataset.act === 'copyCode'
+          ? $('pre code', b.closest('.snippet')).textContent
+          : chat().messages[b.dataset.val].content
+      return navigator.clipboard.writeText(source).then(() => notice(L('Copied', 'Copiado'), 1500))
+    }
+    if (b) return dispatch(b.dataset.act, b.dataset.val)
+    if (e.target.matches('.transcript img')) form(L('Image', 'Imagen'), `<img src="${esc(e.target.src)}">`)
+    if (small.matches && e.target.closest('main') && drawer) {
+      drawer = ''
+      geometry()
+    }
+  }),
+)
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('.transcript a,.markdown-preview a')
+  if (a) {
+    e.preventDefault()
+    const href = a.getAttribute('href')
+    if (a.dataset.domain && state.fileSearch) safe(openReference)(a.textContent, a.dataset.domain)
+    else if (/^https?:\/\//i.test(href)) safe(dispatch)('browser', a.href)
+    else if (href && !/^(?:[a-z][\w+.-]*:|\/|#|\?)/i.test(href)) {
+      const base = a.closest('.markdown-preview') ? current().path.split('/').slice(0, -1).join('/') : ''
+      safe(() => {
+        const path = (base ? base + '/' : '') + decodeURIComponent(href.split(/[?#]/)[0]).replace(/^\.\//, '')
+        return a.hasAttribute('data-file-ref') && !base ? openReference(path) : openFile(path)
+      })()
+    } else
+      notice(
+        L(
+          'Only web links and project files can be opened.',
+          'Solo se pueden abrir enlaces web y archivos del proyecto.',
+        ),
+      )
+  }
+})
+document.addEventListener(
+  'keydown',
+  (e) => {
+    const field = e.target
+    if (
+      (e.key === 'Home' || e.key === 'End') &&
+      !e.defaultPrevented &&
+      !e.isComposing &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      field.matches?.('input,textarea') &&
+      field.selectionStart != null &&
+      !field.closest('.xterm')
+    ) {
+      e.preventDefault()
+      const pos = e.key === 'Home' ? 0 : field.value.length
+      const anchor = !e.shiftKey
+        ? pos
+        : field.selectionDirection === 'backward'
+          ? field.selectionEnd
+          : field.selectionStart
+      field.setSelectionRange(
+        Math.min(anchor, pos),
+        Math.max(anchor, pos),
+        pos < anchor ? 'backward' : 'forward',
+      )
+      field.scrollTop = pos ? field.scrollHeight : 0
+      field.scrollLeft = pos ? field.scrollWidth : 0
+      return
+    }
+    if (!layout || modal.open || e.defaultPrevented) return
+    if (e.key === 'Escape') {
+      if (microphone?.active) {
+        e.preventDefault()
+        e.stopPropagation()
+        microphone.cancel()
+        return
+      }
+      drawer = ''
+      geometry()
+      return
+    }
+    const action = Object.entries(bindings()).find(([, key]) => key === chord(e))?.[0]
+    if (action) {
+      e.preventDefault()
+      e.stopPropagation()
+      safe(dispatch)(action)
+    }
+  },
+  true,
+)

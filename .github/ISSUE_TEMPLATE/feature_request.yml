@@ -1,0 +1,80 @@
+name: Feature request
+description: Propose a change in behaviour. Features are discussed here before any code is written.
+title: "[feat] "
+labels: ["enhancement", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every pull request needs an accepted issue first, so this is the place where
+        that decision happens. Be concrete about the problem, not only about the
+        solution: the app is alpha and scope is narrow on purpose.
+
+        Read `docs/specification.md` first. If the behaviour you want is already
+        described there and the app does not do it, that is a bug, not a feature.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, why the current behaviour blocks it, and how often it comes up.
+      placeholder: With three projects open I cannot tell which chat is waiting for an approval without opening each tab.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: The behaviour you want. Say where it lives in the interface and what happens to existing state.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+      description: What you do today instead, and what you considered and rejected.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Where does it apply
+      options:
+        - Desktop
+        - Mobile
+        - Both
+        - Service or protocol
+        - Build, packaging or distribution
+    validations:
+      required: true
+
+  - type: textarea
+    id: mockup
+    attributes:
+      label: Sketch, screenshot or reference
+      description: Drag an image here, or name a comparable product and the specific behaviour you mean. A drawing of the layout is worth more than a paragraph.
+    validations:
+      required: false
+
+  - type: textarea
+    id: cost
+    attributes:
+      label: What it might break
+      description: Existing state shape, a documented limit, the CSP, bilingual strings, the phone layout, an approval rule. If you do not know, say so.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched open and closed issues and `docs/specification.md` for this.
+          required: true
+        - label: I understand that features need an `accepted` label before a pull request is reviewed.
+          required: true
+        - label: I can implement it myself and I want to be assigned.
+          required: false
