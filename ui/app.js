@@ -1364,7 +1364,7 @@ function transcript(c, remoteTurns, fileNames) {
         reply.push(`<img alt="${L('Attachment', 'Adjunto')}" src="${esc(m.content)}">`)
       else {
         const user = m.role === 'user'
-        const body = markdown(m.content, fileNames, project().root)
+        const body = markdown(m.content, fileNames, project().root, user)
         if (user)
           html.push(
             `<section class="message user"><header><b>${esc(L('You', 'Tú'))}</b><small>${format(m.time)}</small>${only('copyMessage', L('Copy Markdown', 'Copiar Markdown'), 'copy', end)}</header>${body}</section>`,

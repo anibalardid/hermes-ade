@@ -204,6 +204,7 @@ md.renderer.rules.code_inline = (tokens, i, options, env, renderer) => {
   return env.inLink ? label : reference(tokens[i].content, label, env)
 }
 md.renderer.rules.image = (tokens, i) => esc(tokens[i].content)
+md.renderer.rules.softbreak = (_, i, options, env) => (env.user ? '<br>\n' : '\n')
 md.renderer.rules.table_open = () => '<div class="table-scroll" tabindex="0"><table>'
 md.renderer.rules.table_close = () => '</table></div>'
 const fence = md.renderer.rules.fence
@@ -218,7 +219,7 @@ md.renderer.rules.fence = (tokens, i, ...args) => {
   const language = tokens[i].info.trim().split(/\s+/)[0] || L('Code', 'Código')
   return snippet(language, fence(tokens, i, ...args))
 }
-export const markdown = (source, names, root) => md.render(source || '', { names, root })
+export const markdown = (source, names, root, user = false) => md.render(source || '', { names, root, user })
 
 export async function editor(container, tab, save, shortcut) {
   const name = tab.path.split('/').at(-1)
