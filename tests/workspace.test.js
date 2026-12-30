@@ -864,15 +864,15 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     )
     assert.equal(await page.locator('.pane').count(), 3)
     await page.keyboard.press('Control+d')
-    await until(async () => (await page.locator('.pane').count()) === 2)
     // The restored pane is read-only until its saved bytes have been rendered.
-    await until(async () =>
-      (await page.locator('.pane.selected .xterm-rows').textContent()).includes('RESUMED9'),
-    )
-    await page.locator('.pane.selected .xterm-helper-textarea:focus').waitFor({ state: 'attached' })
-    await page.keyboard.press('Control+d')
-    await until(async () => (await page.locator('.pane').count()) === 1)
-    await page.keyboard.press('Control+d')
+    for (const count of [2, 1]) {
+      await until(async () => (await page.locator('.pane').count()) === count)
+      const pane = page.locator('.pane.selected')
+      await pane.locator('.xterm-rows').filter({ hasText: 'RESUMED9' }).waitFor()
+      await pane.locator('header [role=status]:empty').waitFor({ state: 'attached' })
+      await pane.locator('.xterm-helper-textarea:focus').waitFor({ state: 'attached' })
+      await page.keyboard.press('Control+d')
+    }
     await page.locator('.terminals').waitFor({ state: 'detached' })
     assert.equal(await page.locator('dialog[open]').count(), 0)
   })
