@@ -15,6 +15,8 @@ Keep your Hermes profiles, permissions and conversations together with the files
 Use a Mac with Rust (stable 1.98 tested), Xcode command line tools including Swift, Node 22 and npm. The project host needs Python 3.9+, Git, and a Hermes installation with working ACP. Check it with `hermes -p default acp --check`. The live integration was developed against Hermes Agent 1.0.8.
 
 ```sh
+git clone https://github.com/anibalardid/hermes-ade.git
+cd hermes-ade
 ./build.sh
 open "Hermes ADE.app"
 ```
