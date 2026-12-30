@@ -199,7 +199,7 @@ fn desktop_origin(bridge: &Bridge, headers: &HeaderMap) -> bool {
         && header("authorization").starts_with("Bearer ")
 }
 
-// The WebView can only select a saved chat, never a host, URL or Hermes ID.
+// Operations resolve their host from a saved installation, project or chat.
 async fn desktop_action(
     State(bridge): State<Bridge>,
     uri: axum::http::Uri,
@@ -229,18 +229,36 @@ async fn desktop_action(
             _ => StatusCode::BAD_GATEWAY.into_response(),
         };
     }
-    let Some(id) = q["id"]
-        .as_str()
-        .filter(|s| s.len() == 48 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let id = id.to_owned();
     let command = uri.path() == "/command";
+    let worktrees = uri.path() == "/worktrees";
     let result = tokio::task::spawn_blocking(move || -> Result<Value> {
         let state: Value =
             serde_json::from_slice(&std::fs::read(hermes_ade::home()?.join("state.json"))?)?;
-        let chat = &state["chats"][&id];
+        if worktrees && q["op"] == "removeWorktree" {
+            return hermes_ade::host::remove_worktree(&state, &q);
+        }
+        if uri.path() == "/git-review" || worktrees {
+            let p = &state["projects"][hermes_ade::host::field(&q, "project")?];
+            let root = hermes_ade::host::field(p, "root")?;
+            let req = if worktrees {
+                ensure!(
+                    matches!(q["op"].as_str(), Some("branches" | "openWorktree")),
+                    "Invalid worktree action"
+                );
+                let mut req = q;
+                req["root"] = root.into();
+                req
+            } else {
+                serde_json::json!({"op":"git","root":root,"review":true})
+            };
+            return hermes_ade::host::run(p["host"].as_str().unwrap_or(""), &req);
+        }
+        let id = hermes_ade::host::field(&q, "id")?;
+        ensure!(
+            id.len() == 48 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid chat"
+        );
+        let chat = &state["chats"][id];
         let project = &state["projects"][hermes_ade::host::field(chat, "project")?];
         ensure!(project["host"].is_string(), "Project unavailable");
         if uri.path() == "/session-usage" {
@@ -258,6 +276,11 @@ async fn desktop_action(
     .await;
     match result {
         Ok(Ok(turns)) => ([("cache-control", "no-store")], axum::Json(turns)).into_response(),
+        Ok(Err(e)) if worktrees => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error":e.to_string()})),
+        )
+            .into_response(),
         _ => (
             StatusCode::BAD_GATEWAY,
             axum::Json(serde_json::json!({"error":"Gateway unavailable or request refused"})),
@@ -318,6 +341,8 @@ pub fn serve(port: u16) -> Result<String> {
     let router = hermes_ade::ui()
         .route("/v1", post(forward))
         .route("/activity", post(desktop_action))
+        .route("/git-review", post(desktop_action))
+        .route("/worktrees", post(desktop_action))
         .route("/session-usage", post(desktop_action))
         .route("/provider-usage", post(desktop_action))
         .route("/file-references", post(desktop_action))

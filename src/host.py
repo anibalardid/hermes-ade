@@ -82,6 +82,22 @@ def changes(root):
     return files
 
 
+def worktrees(root):
+    # Paths can contain spaces and newlines. Detached checkouts have no local ref.
+    for index, record in enumerate(git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")):
+        if not record:
+            continue
+        fields = dict(item.partition(" ")[::2] for item in record.split("\0"))
+        if "bare" in fields or "prunable" in fields:
+            continue
+        path = fields["worktree"]
+        branch = fields.get("branch", "")[len("refs/heads/"):]
+        name = branch or f'{Path(path).name} @ {fields["HEAD"][:8]}'
+        # Git lists its main checkout first, even when ADE opened a linked one.
+        yield dict(name=name, worktree=path, detached=not branch, head=fields["HEAD"],
+                   removable=index > 0 and path != str(root))
+
+
 def repository(root):
     branch = git(root, "symbolic-ref", "-q", "--short", "HEAD", allowed=(0, 1)).strip()
     head = git(root, "rev-parse", "--revs-only", "HEAD").strip()
@@ -328,11 +344,43 @@ def handle(q):
         folders = [child.name for child in root.iterdir() if child.is_dir()]
         folders.sort(key=lambda name: (name.startswith("."), name.casefold()))
         return dict(path=str(root), parent=str(root.parent), folders=folders)
-    if op == "worktree":
+    if op == "removeWorktree" or (op == "openWorktree" and q.get("worktree")):
+        path = q["worktree"]
+        row = next((item for item in worktrees(root) if item["worktree"] == path), None)
+        require(row and row["name"] == q["branch"], "Worktree changed. Refresh the project and try again.")
+        require(Path(path).resolve(strict=True) == Path(path) and (Path(path) / ".git").exists(),
+                "Worktree unavailable")
+        if op == "removeWorktree":
+            require(q.get("confirmed") is True and row["removable"] and (root / ".git").exists(),
+                    "Cannot remove the project or main worktree")
+            require(row["head"] == q.get("head"), "Worktree changed. Refresh the project and try again.")
+            require(Path(path) not in root.parents and (Path(path) / ".git").is_file()
+                    and not (Path(path) / ".git").is_symlink(),
+                    "Cannot remove the project directory")
+            require(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir") ==
+                    git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                    "Worktree belongs to another repository")
+            # Git alone silently deletes ignored files (including .env).
+            require(not git(path, "status", "--porcelain=v1", "-z", "--ignored",
+                            "--untracked-files=normal", "--ignore-submodules=none"),
+                    "Worktree has changes, untracked or ignored files. Move or save them first.")
+            if row["detached"]:
+                require(git(root, "for-each-ref", "--count=1", "--contains", row["head"],
+                            "refs/heads", "refs/tags", "refs/remotes").strip(),
+                        "Create a branch for this detached commit before removing the worktree.")
+            git(root, "worktree", "remove", "--", path)
+        return path
+    if op in ("worktree", "openWorktree"):
         dest = Path(q["dest"]).expanduser()
-        require(dest.is_absolute() and not dest.exists(), "Choose a new absolute worktree path")
-        git(root, "check-ref-format", "--branch", q["branch"])
-        git(root, "worktree", "add", "-b", q["branch"], "--", str(dest), "HEAD")
+        require(dest.is_absolute() and not dest.exists() and not dest.is_symlink(),
+                "Choose a new absolute worktree path")
+        branch = q["branch"]
+        git(root, "check-ref-format", "--branch", branch)
+        if op == "openWorktree" and not q.get("createBranch"):
+            git(root, "show-ref", "--verify", "--quiet", "refs/heads/" + branch)
+            git(root, "worktree", "add", "--", str(dest), branch)
+        else:
+            git(root, "worktree", "add", "-b", branch, "--", str(dest), "HEAD")
         return str(dest.resolve(strict=True))
     if op == "branch":
         return git(root, "symbolic-ref", "--short", "HEAD").strip()
@@ -340,16 +388,11 @@ def handle(q):
         # A folder opened inside another project does not own the enclosing repo's refs.
         if not (root / ".git").exists():
             return []
-        # A worktree path can contain newlines. Only local refs belong in the project tree.
+        rows = list(worktrees(root))
+        attached = {row["name"] for row in rows if not row["detached"]}
         refs = git(root, "for-each-ref", "--sort=-committerdate",
-                   "--format=%(HEAD)%(refname:lstrip=2)%00%(worktreepath)%00", "refs/heads/",
-                   allowed=(0, 128))
-        rows = []
-        for record in refs.split("\0\n"):
-            if not record or record.startswith("*"):
-                continue
-            name, path = record[1:].split("\0")
-            rows.append(dict(name=name, worktree=path))
+                   "--format=%(refname:lstrip=2)", "refs/heads/")
+        rows.extend(dict(name=name, worktree="") for name in refs.splitlines() if name not in attached)
         return rows
     if op in ("git", "diff", "stage", "unstage", "discard", "commit", "push"):
         return source_control(root, q)

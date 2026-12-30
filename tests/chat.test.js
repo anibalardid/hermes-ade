@@ -67,3 +67,23 @@ test('sent messages keep line breaks without changing Markdown in replies', asyn
   assert.equal(await page.locator('.user strong').innerText(), 'Second line')
   assert.equal(await page.locator('.assistant p').innerText(), 'One paragraph')
 })
+
+test('returning to a chat shows the last line after the composer fits its draft', async (t) => {
+  const { data, page, open } = await workspace(t)
+  await open()
+  for (const id of ['b', 'a']) {
+    await page.locator(`[data-tab="${id}"] .grow`).click()
+    await page.locator(`[data-tab="${id}"].active`).waitFor()
+    const gap = await page.locator('.transcript').evaluate(async (list) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return list.scrollHeight - list.clientHeight - list.scrollTop
+    })
+    assert.ok(Math.abs(gap) <= 1, `tab ${id} is ${gap}px above the bottom`)
+  }
+  const list = page.locator('.transcript')
+  await list.evaluate((el) => (el.scrollTop = 200))
+  data.chats.a.messages.push({ role: 'assistant', content: 'More output', time: 3 })
+  data.seq++
+  await list.getByText('More output', { exact: false }).waitFor()
+  assert.equal(await list.evaluate((el) => el.scrollTop), 200)
+})

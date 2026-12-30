@@ -127,7 +127,7 @@ export async function git(body, p, openDiff, refresh, space, save) {
   const mode = space.flatChanges ? L('Tree view', 'Vista de árbol') : L('List view', 'Vista de lista')
   body.innerHTML = `<div class="bar">${icon('git-branch')}<strong class="clip" title="${esc(branch)}">${esc(branch)}</strong>
     <button class="only" data-git="mode" title="${mode}" aria-label="${mode}">${icon(space.flatChanges ? 'folder-tree' : 'list')}</button>
-    ${btn('worktree', L('New worktree and branch', 'Nuevo worktree y rama'), 'plus', '', 'only')}
+    ${btn('worktree', L('New worktree', 'Nuevo worktree'), 'plus', '', 'only')}
     ${btn('refresh', L('Refresh', 'Actualizar'), 'refresh-cw', '', 'only')}</div>
     ${repo.remote ? `<div class="destination clip" title="${esc(destination)}">${icon('arrow-up')} ${esc(destination)}</div>` : ''}
     <textarea class="commit-message" ${literal} rows="2" maxlength="4096" placeholder="${messageLabel}" aria-label="${messageLabel}">${esc(drafts[draftKey] || '')}</textarea>

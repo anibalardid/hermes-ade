@@ -113,7 +113,7 @@ impl App {
         p["profile"] = json!(profile);
         p["parent"] = json!(parent);
         if !parent.is_empty() {
-            p["worktree"] = json!(req["op"] == "worktree");
+            p["worktree"] = json!(req["op"] == "worktree" || q["worktree"] == true);
         }
         let key = id();
         p["id"] = json!(key);
@@ -284,8 +284,12 @@ impl App {
                     Ok(Value::Null)
                 })
             }
-            "files" | "read" | "write" | "git" | "branch" | "branches" | "stage" | "diff"
-            | "unstage" | "discard" | "commit" | "push" => {
+            "removeWorktree" if desktop => {
+                let state = self.data.lock().unwrap().clone();
+                host::remove_worktree(&state, &q)
+            }
+            "files" | "read" | "write" | "git" | "branch" | "branches" | "openWorktree"
+            | "stage" | "diff" | "unstage" | "discard" | "commit" | "push" => {
                 let p = self.project(&q)?;
                 let mut req = q.clone();
                 req["root"] = p["root"].clone();

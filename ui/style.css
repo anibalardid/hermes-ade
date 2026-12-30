@@ -100,6 +100,10 @@ svg {
   flex: none;
   vertical-align: middle;
 }
+/* Keep the click target stable when a state update replaces the icon. */
+button svg {
+  pointer-events: none;
+}
 h1 {
   font-size: 24px;
   font-weight: 600;
@@ -550,17 +554,46 @@ aside > header,
   font: 12px var(--mono);
   color: var(--fg);
 }
-.git-ref.child {
-  width: calc(100% - var(--indent));
-  padding: 0 6px 0 8px;
+.project-family .open-ref {
+  flex: 1;
+  padding: 5px 4px 5px 8px;
+  min-height: inherit;
+  gap: 6px;
   text-align: left;
+}
+.ref-name {
+  flex: 1;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-wrap: balance;
+  text-align: left;
+  font:
+    13px/1.3 'Articulat CF',
+    -apple-system,
+    sans-serif;
+}
+.project.child .project-title {
+  flex: 1;
+  padding-block: 5px;
+}
+.project .ref-name + .ref-name {
+  color: var(--dim);
+}
+.root-ref.active {
+  background: var(--selection);
+  border-radius: 5px;
+}
+.project-family .root-ref.active .open-ref,
+.project-family .root-ref.active .open-ref svg {
+  color: var(--amber);
+}
+.project.active:has(+ .root-ref.active) {
+  background: none;
+  box-shadow: none;
+  color: var(--fg);
 }
 .project.child .grow {
   gap: 6px;
-}
-.git-ref .clip,
-.project.child .project-title {
-  flex: 1;
 }
 .project-family .child svg {
   width: 14px;
@@ -568,7 +601,7 @@ aside > header,
 }
 .project-family .child small {
   font:
-    10px/1.3 'Articulat CF',
+    11px/1.3 'Articulat CF',
     -apple-system,
     sans-serif;
 }
@@ -724,7 +757,7 @@ html:lang(es) .offline #header:after {
 .tab .grow svg {
   margin-right: 8px;
 }
-dialog[open]:has(> .tab-menu) {
+dialog[open]:has(> .context-menu) {
   inset: var(--menu-y, 0) auto auto var(--menu-x, 0);
   margin: 0;
   width: min(254px, calc(100vw - 12px));
@@ -732,30 +765,30 @@ dialog[open]:has(> .tab-menu) {
   box-shadow: 0 8px 28px #0004;
   animation: none;
 }
-dialog:has(> .tab-menu)::backdrop {
+dialog:has(> .context-menu)::backdrop {
   background: transparent;
 }
-.tab-menu {
+.context-menu {
   padding: 5px;
   font-size: 13px;
 }
-.tab-menu button {
+.context-menu button {
   width: 100%;
   justify-content: start;
   min-height: 32px;
   padding-inline: 10px;
   border-radius: 5px;
 }
-.tab-menu button:not(:has(svg)) {
+.context-menu button:not(:has(svg)) {
   padding-left: 34px;
 }
-.tab-menu hr {
+.context-menu hr {
   border: 0;
   border-top: 1px solid var(--border);
   margin: 4px 6px;
 }
 @media (hover: none) {
-  .tab-menu button {
+  .context-menu button {
     min-height: 44px;
   }
 }
@@ -2557,7 +2590,22 @@ dialog form:has(.usage-report) {
   }
 }
 @media (hover: hover) and (min-width: 821px) {
-  .project:not(:hover):not(:focus-within) [data-act='projectSettings'] {
+  .project-family .child small {
+    min-width: var(--action);
+    justify-content: flex-end;
+  }
+  .project-family .child .only {
+    position: absolute;
+    right: 0;
+  }
+  .project-family .child:is(:hover, :focus-within) small {
+    visibility: hidden;
+  }
+  .project-family .child:not(:hover):not(:focus-within) .only {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .project:not(.child):not(:hover):not(:focus-within) [data-act='projectMenu'] {
     position: absolute;
     right: var(--action);
     opacity: 0;

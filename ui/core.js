@@ -56,6 +56,7 @@ import {
   ListPlus,
   Mic,
   Wrench,
+  Trash2,
 } from 'lucide'
 export const $ = (selector, root = document) => root.querySelector(selector)
 export const $$ = (selector, root = document) => [...root.querySelectorAll(selector)]
@@ -118,6 +119,7 @@ export const icons = () =>
       ListPlus,
       Mic,
       Wrench,
+      Trash2,
     },
     attrs: { width: 16, height: 16, 'stroke-width': 1.7 },
   })
@@ -195,6 +197,10 @@ export async function api(op, args = {}) {
     window.ipc &&
     {
       proxyActivity: '/activity',
+      git: '/git-review',
+      branches: window.adeVersion && '/worktrees',
+      openWorktree: window.adeVersion && '/worktrees',
+      removeWorktree: window.adeVersion && '/worktrees',
       sessionUsage: '/session-usage',
       providerUsage: '/provider-usage',
       fileReferences: '/file-references',
@@ -244,6 +250,7 @@ export function form(
     e.preventDefault()
     if (!submit) return
     const button = $('[type=submit]', el)
+    if (button.disabled) return
     button.disabled = true
     try {
       await submit(Object.fromEntries(new FormData(el)), el)

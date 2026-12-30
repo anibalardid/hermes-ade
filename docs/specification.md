@@ -12,12 +12,18 @@ This document defines the target. [Build and verification status](../README.md) 
 | Agent | A profile on one installation. Discover profiles there; credentials and provider configuration stay there. |
 | Group | User-defined collection of projects in the left sidebar. Rename the group and all its project and worktree memberships together. |
 | Project | One installation, canonical absolute directory and default profile. Its files, Git commands, terminal and Hermes process all run on that host. |
-| Worktree | A persistent Git worktree on a new branch. Inherits the parent project’s host and group. It owns its own tabs, selection, file tree and Git view. Previously attached directories remain accessible. |
+| Worktree | A persistent Git checkout, including externally created and detached worktrees. Inherits the parent project’s host and group. It owns its own tabs, selection, file tree and Git view. Previously attached directories remain accessible. |
 | Conversation | Installation, profile, exact directory and Hermes session ID. A provisional local ID lets the user start composing before Hermes responds. Multiple conversations can share a profile. |
 | Tab | A view within one directory. Closing a chat leaves the session and worktree intact. Reopening a conversation focuses any existing tab instead of duplicating it. |
 | Terminal | A split tree of independent PTYs. Its leaves own process IDs, dimensions and scrollback. Closing a pane explicitly ends that shell. Closing the graphical application leaves them running. |
 
 Place **Add project** above the groups. Choose an existing group or create one, then select the installation, directory and profile. Start chats on the current branch by default. Allow a different profile and an optional worktree. Use a persistent `git worktree add` on the target. Never delete a worktree when its tab closes. Show connection errors and allow a retry without blindly replaying prompts, writes or commands.
+
+Selecting the project name expands its worktrees and opens the same directory and tabs as the branch marked **Project**. Label other checkouts **Worktree**, including detached checkouts. Match them by directory on the same host and installation, including those created outside ADE. Restore the selected directory's tabs and focused tab, start new terminals there and scope Files and Git to it. Late responses must not override a newer selection. Offer local branches without a checkout in **New worktree** and confirm the new directory before creation. Never switch the branch of a running workspace to open another one.
+
+Right-click, **Shift+F10** and **…** open the same contextual menu for the targeted project or worktree. Preserve the current selection until the user chooses **Open**. Open settings immediately with saved profiles and refresh the choices in the background without replacing edits.
+
+On desktop, offer removal only for linked checkouts in that menu. Confirm the host and directory, recheck Git membership, branch and commit, and use `git worktree remove` without force. Protect the main checkout, the project directory, local changes, ignored files, unsaved edits, terminals, connected agents, pending work and detached commits without a reference. Retain the branch, history and per-directory layout.
 
 Show sending, waiting, thinking, tool activity, approval and streaming feedback above the composer. Use ACP events for the current phase without storing private reasoning. Label the conversation’s permission mode in the composer, with a distinct unconfirmed state until Hermes acknowledges it.
 
@@ -89,6 +95,8 @@ History aggregates one project and its subprojects. Each row shows the title, pr
 | Working / En curso | Turn submitted, awaiting or receiving output |
 | Needs attention / Requiere atención | Blocking approval, question or error |
 | Completed / Finalizado | Turn finished; conversation remains resumable |
+
+Clear the tab's colored indicator after two continuous seconds of viewing that chat in the focused window. Pause reading while a dialog or mobile drawer covers it. Recompute project indicators across the remaining unread chats and linked worktrees. Keep actual session state and pending approvals visible inside the chat and Agent Activity.
 
 Send a system notification on entry into attention or successful completion, including with the window closed. Skip cancelled turns and immediate transitions to another queued prompt. A click selects the exact workspace and chat. Track permissions and respect the alert preference. Denied OS permission does not remove in-app requests.
 

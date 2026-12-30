@@ -59,14 +59,14 @@ let pending = false,
   saveTimer,
   fetching = false
 const project = () => state?.projects[layout.project]
-const space = () => (layout.spaces[layout.project] ??= { tabs: [], closed: [] })
+const space = (id = layout.project) => (layout.spaces[id] ??= { tabs: [], closed: [] })
 const current = () => project() && space().tabs.find((t) => t.id === space().active)
 const chat = () => state.chats[current()?.chat]
 const projects = () => {
   const order = new Map((layout.projectOrder || []).map((id, i) => [id, i]))
-  return Object.values(state.projects).sort(
-    (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
-  )
+  return Object.values(state.projects)
+    .filter((p) => !layout.removedWorktrees?.includes(p.id))
+    .sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
 }
 const sessions = () =>
   Object.values(state.chats).sort(
@@ -86,6 +86,58 @@ function markRead(c) {
     save()
   }
 }
+// A streaming turn changes updated on every chunk. Only a new prompt or
+// state transition should light up a working tab again.
+function signalKey(c) {
+  if (c.state === 'working')
+    return `working:${c.messages.findLast((m) => m.role === 'user')?.time ?? c.started}`
+  if (c.state === 'attention') return `attention:${c.updated}:${c.pending[0]?.id ?? c.error}`
+  return `completed:${c.updated}`
+}
+function indicator(c) {
+  if (c.state === 'completed') return unread(c) ? 'completed' : 'idle'
+  if (c.archived || c.state === 'idle') return 'idle'
+  return layout.seenSignals?.[c.id] === signalKey(c) ? 'idle' : c.state
+}
+let readingSignal, readTimer
+function visibleSignal() {
+  if (
+    !state ||
+    activity ||
+    modal.open ||
+    document.hidden ||
+    !document.hasFocus() ||
+    (small.matches && drawer)
+  )
+    return
+  const c = chat()
+  if (c && indicator(c) !== 'idle') return `${c.id}:${signalKey(c)}`
+}
+function watchRead() {
+  const signal = visibleSignal()
+  if (readingSignal === signal) return
+  clearTimeout(readTimer)
+  readingSignal = signal
+  if (!signal) return
+  readTimer = setTimeout(() => {
+    readingSignal = undefined
+    if (visibleSignal() !== signal) return
+    const c = chat()
+    if (unread(c)) markRead(c)
+    else {
+      layout.seenSignals ??= {}
+      layout.seenSignals[c.id] = signalKey(c)
+      save()
+    }
+    sidebar()
+    tabs()
+    icons()
+  }, 2000)
+}
+window.addEventListener('focus', watchRead)
+window.addEventListener('blur', watchRead)
+document.addEventListener('visibilitychange', watchRead)
+new MutationObserver(watchRead).observe(modal, { attributes: true, attributeFilter: ['open'] })
 const title = (c) => c?.title || L('New chat', 'Nuevo chat')
 const sessionId = (c) => `ade:${c.id}`
 const sessionSearch = (c) => esc(`${sessionId(c)} ${c.sid || ''}`)
@@ -103,7 +155,7 @@ const types = () => ({
   browser: [L('Browser', 'Navegador'), 'globe'],
 })
 const panels = () => ({ files: L('Files', 'Archivos'), git: 'Git', history: L('History', 'Historial') })
-const dot = (c) => `<span class="dot ${esc(c.state)}" title="${esc(status()[c.state])}"></span>`
+const dot = (c, mode = c.state) => `<span class="dot ${esc(mode)}" title="${esc(status()[c.state])}"></span>`
 const empty = (text) => `<p class="empty">${esc(text)}</p>`
 const only = (action, label, glyph, value) => btn(action, label, glyph, value, 'only')
 
@@ -256,6 +308,7 @@ if (hasKey()) safe(boot)()
 else pair(boot)
 
 function geometry() {
+  watchRead()
   workspace.style.setProperty('--left', `${layout.leftSize || 239}px`)
   workspace.style.setProperty('--right', `${layout.rightSize || 292}px`)
   for (const side of ['left', 'right'])
@@ -302,11 +355,15 @@ function reorder(id, target, after) {
   sidebar()
   icons()
 }
-let dragging, trayStatus
+let dragging,
+  trayStatus,
+  pressingProject = false
 function clearDrop() {
   for (const row of $$('[data-drop]', left)) delete row.dataset.drop
 }
 left.ondragstart = (e) => {
+  // WebKit ends a drag without firing pointerup or pointercancel.
+  pressingProject = false
   const row = e.target.closest('[data-project]')
   if (!row) return
   dragging = row.dataset.project
@@ -340,6 +397,7 @@ left.ondragend = () => {
   icons()
 }
 left.onkeydown = (e) => {
+  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) return projectMenu(e)
   if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key) || e.target.dataset.act !== 'project') return
   e.preventDefault()
   const p = state.projects[e.target.dataset.val]
@@ -356,6 +414,17 @@ function redrawProjects() {
   icons()
 }
 
+// Replacing a pressed button before pointerup loses the click in WebKit.
+left.addEventListener('pointerdown', () => (pressingProject = true))
+function releaseProject() {
+  if (!pressingProject) return
+  pressingProject = false
+  requestAnimationFrame(redrawProjects)
+}
+window.addEventListener('pointerup', releaseProject, true)
+window.addEventListener('pointercancel', releaseProject, true)
+window.addEventListener('blur', releaseProject)
+
 function refreshBranches(p = project()) {
   if (p && state.projectBranches) loadBranches(p.parent || p.id, redrawProjects, true)
 }
@@ -371,8 +440,8 @@ function toggleProjects(action, value) {
 }
 
 function sidebar() {
-  if (dragging) return
-  const chats = sessions().filter((c) => !c.archived)
+  if (dragging || pressingProject) return
+  const chats = sessions().filter((c) => !c.archived && !layout.removedWorktrees?.includes(c.project))
   const count = chats.filter((c) => c.state === 'attention').length
   const busy = chats.filter((c) => c.state === 'working').length
   const summary = 'tray:' + JSON.stringify([count, chats.filter(unread).length, busy])
@@ -380,12 +449,10 @@ function sidebar() {
     trayStatus = summary
     window.ipc?.postMessage(summary)
   }
-  const summarize = (list) =>
-    list.some((c) => c.state === 'attention')
-      ? 'attention'
-      : list.some((c) => c.state === 'working')
-        ? 'working'
-        : list[0]?.state || 'idle'
+  const summarize = (list) => {
+    const modes = list.map(indicator)
+    return ['attention', 'working', 'completed'].find((key) => modes.includes(key)) || 'idle'
+  }
   const overall = summarize(chats)
   const glyphs = { idle: 'circle', working: 'clock', attention: 'circle-alert', completed: 'circle-check' }
   const groups = new Map()
@@ -404,9 +471,11 @@ function sidebar() {
     groups,
     layout,
     active: activity ? null : project(),
-    modeFor: (id) => summarize(chats.filter((c) => c.project === id)),
+    modeFor: (id) =>
+      summarize(chats.filter((c) => c.project === id || state.projects[c.project]?.parent === id)),
     status: status(),
     machine,
+    desktop: state.desktop,
   })
   const html = `<header><img src="/hermes.svg" width="32" alt=""><strong>Hermes <span>ADE</span></strong>${only('left', L('Hide projects', 'Ocultar proyectos'), 'panel-left')}</header>
  <div class="rail">${btn('palette', L('Search', 'Buscar'), 'search')}<kbd>${esc(bindings().palette)}</kbd></div>
@@ -444,18 +513,11 @@ function tabTitle(t) {
   )
 }
 
-function tabMenu(event) {
-  const row = event.target.closest('[data-tab]')
-  const s = space()
-  const tab = s.tabs.find((t) => t.id === row?.dataset.tab)
-  if (!tab) return
-  event.preventDefault()
-  const other = s.tabs.filter((t) => t !== tab)
-  const right = s.tabs.slice(s.tabs.indexOf(tab) + 1)
+function contextMenu(label, valid) {
   const menu = document.createElement('div')
-  menu.className = 'tab-menu'
+  menu.className = 'context-menu'
   menu.setAttribute('role', 'menu')
-  menu.setAttribute('aria-label', tabTitle(tab))
+  menu.setAttribute('aria-label', label)
   function item(label, run, glyph, disabled = false) {
     const b = document.createElement('button')
     b.setAttribute('role', 'menuitem')
@@ -463,10 +525,43 @@ function tabMenu(event) {
     b.innerHTML = (glyph ? icon(glyph) : '') + esc(label)
     b.onclick = safe(() => {
       modal.close()
-      if (s === space() && s.tabs.includes(tab)) return run()
+      if (valid()) return run()
     })
     menu.append(b)
+    return b
   }
+  const divider = () => menu.append(document.createElement('hr'))
+  function show(event, anchor) {
+    event.preventDefault()
+    const rect = anchor.getBoundingClientRect()
+    const pointer = event.type === 'contextmenu' && (event.clientX || event.clientY)
+    const x = pointer ? event.clientX : rect.left
+    const y = pointer ? event.clientY : rect.bottom
+    modal.replaceChildren(menu)
+    icons()
+    modal.showModal()
+    $('button', menu).focus()
+    modal.style.setProperty('--menu-x', `${Math.max(6, Math.min(x, innerWidth - modal.offsetWidth - 6))}px`)
+    modal.style.setProperty('--menu-y', `${Math.max(6, Math.min(y, innerHeight - modal.offsetHeight - 6))}px`)
+  }
+  menu.onkeydown = (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+    e.preventDefault()
+    const items = $$('button:enabled', menu)
+    const i = items.indexOf(document.activeElement)
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? -1 : i + (e.key === 'ArrowDown' ? 1 : -1)
+    items.at(next % items.length).focus()
+  }
+  return { item, divider, show }
+}
+function tabMenu(event) {
+  const row = event.target.closest('[data-tab]')
+  const s = space()
+  const tab = s.tabs.find((t) => t.id === row?.dataset.tab)
+  if (!tab) return
+  const other = s.tabs.filter((t) => t !== tab)
+  const right = s.tabs.slice(s.tabs.indexOf(tab) + 1)
+  const { item, divider, show } = contextMenu(tabTitle(tab), () => s === space() && s.tabs.includes(tab))
   item(L('Close tab', 'Cerrar pestaña'), () => closeTab(tab.id), 'x')
   if (tab.chat)
     item(L('Copy session ID', 'Copiar ID de sesión'), () => sessionDetails(state.chats[tab.chat]), 'copy')
@@ -488,7 +583,7 @@ function tabMenu(event) {
     },
     'pencil',
   )
-  menu.append(document.createElement('hr'))
+  divider()
   item(L('Close other tabs', 'Cerrar otras pestañas'), () => closeTabs(other), '', !other.length)
   item(
     L('Close tabs to the right', 'Cerrar pestañas a la derecha'),
@@ -497,38 +592,57 @@ function tabMenu(event) {
     !right.length,
   )
   item(L('Close all tabs', 'Cerrar todas las pestañas'), () => closeTabs([...s.tabs]))
-  menu.append(document.createElement('hr'))
+  divider()
   item(L('Reopen last closed tab', 'Reabrir última pestaña'), reopen, 'rotate-ccw', !s.closed.length)
-  modal.replaceChildren(menu)
-  icons()
-  modal.showModal()
-  $('button', menu).focus()
-  const rect = row.getBoundingClientRect()
-  const x = event.clientX || rect.left,
-    y = event.clientY || rect.bottom
-  modal.style.setProperty('--menu-x', `${Math.max(6, Math.min(x, innerWidth - modal.offsetWidth - 6))}px`)
-  modal.style.setProperty('--menu-y', `${Math.max(6, Math.min(y, innerHeight - modal.offsetHeight - 6))}px`)
-  menu.onkeydown = (e) => {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
-    e.preventDefault()
-    const items = $$('button:enabled', menu)
-    const i = items.indexOf(document.activeElement)
-    const next = e.key === 'Home' ? 0 : e.key === 'End' ? -1 : i + (e.key === 'ArrowDown' ? 1 : -1)
-    items.at(next % items.length).focus()
-  }
+  show(event, row)
 }
 modal.addEventListener('click', (e) => {
-  if (e.target === modal && $('.tab-menu', modal)) modal.close()
+  if (e.target === modal && $('.context-menu', modal)) modal.close()
 })
+const openingRefs = new Set()
+let selectedRef
+async function openRef(id, name, worktree, dest, profile, createBranch = false) {
+  const parent = state.projects[id]
+  const key = JSON.stringify([id, worktree || dest])
+  selectedRef = key
+  if (openingRefs.has(key)) return
+  openingRefs.add(key)
+  try {
+    const root = await api('openWorktree', { project: id, branch: name, worktree, dest, createBranch })
+    if (worktree && selectedRef !== key) return
+    const saved = Object.values(state.projects).find(
+      (p) => p.host === parent.host && p.exe === parent.exe && p.root === root,
+    )
+    const target =
+      saved ||
+      (await api('add', {
+        parent: id,
+        name,
+        root,
+        profile: profile || parent.profile,
+        worktree: true,
+      }))
+    state.projects[target.id] = target
+    if (layout.removedWorktrees?.includes(target.id)) {
+      layout.removedWorktrees = layout.removedWorktrees.filter((key) => key !== target.id)
+      save()
+    }
+    if (selectedRef === key) go(target.id)
+    else refreshBranches(parent)
+    return target
+  } catch (error) {
+    refreshBranches(parent)
+    throw error
+  } finally {
+    openingRefs.delete(key)
+  }
+}
 async function copyRef(value) {
   try {
     await navigator.clipboard.writeText(value)
     notice(L('Copied', 'Copiado'), 1500)
   } catch {
-    const el = form(
-      L('Copy', 'Copiar'),
-      copyField(L('Branch or worktree path', 'Rama o ruta del worktree'), value),
-    )
+    const el = form(L('Copy', 'Copiar'), copyField(L('Path', 'Ruta'), value))
     wireCopy(el)
     $('input', el).select()
   }
@@ -598,6 +712,7 @@ tabBar.ondrop = (e) => {
   icons()
 }
 function tabs() {
+  watchRead()
   if (draggedTab) return
   const p = project()
   const heading = p && !activity && current() ? 'h1' : 'strong'
@@ -616,7 +731,7 @@ function tabs() {
         const diff = t.type === 'diff'
         const suffix = diff && t.staged ? L(' (staged)', ' (preparado)') : ''
         const copy = c ? only('copySession', L('Copy session ID', 'Copiar ID de sesión'), 'copy', c.id) : ''
-        return `<div draggable="true" data-tab="${esc(t.id)}" class="tab ${t.id === space().active ? 'active' : ''}">${c ? dot(c) : ''}${btn('tab', name + suffix, diff ? 'file-diff' : types()[t.type][1], t.id, 'grow')}${copy}${only('close', L('Close', 'Cerrar'), 'x', t.id)}</div>`
+        return `<div draggable="true" data-tab="${esc(t.id)}" class="tab ${t.id === space().active ? 'active' : ''}">${c ? dot(c, indicator(c)) : ''}${btn('tab', name + suffix, diff ? 'file-diff' : types()[t.type][1], t.id, 'grow')}${copy}${only('close', L('Close', 'Cerrar'), 'x', t.id)}</div>`
       })
       .join('') + only('choose', L('New tab', 'Nueva pestaña'), 'plus')
   if (nav._html !== html) {
@@ -633,7 +748,7 @@ let closeBrowser
 function render(keepTree = false) {
   microphone?.cancel()
   microphone = null
-  if (modal.open && $('.tab-menu', modal)) modal.close()
+  if (modal.open && $('.context-menu', modal)) modal.close()
   closeBrowser?.()
   closeBrowser = null
   detach()
@@ -672,10 +787,11 @@ function render(keepTree = false) {
   revealActiveTab()
 }
 function go(id, tab, keepTree = false) {
+  selectedRef = null
   const destination = state.projects[id]
-  if (destination && id !== layout.project) {
+  if (destination && (!tab || id !== layout.project)) {
     setCollapsed(layout, 'collapsedGroups', destination.group, false)
-    if (destination.parent) setCollapsed(layout, 'collapsedProjects', destination.parent, false)
+    setCollapsed(layout, 'collapsedProjects', destination.parent || id, false)
     refreshBranches(destination)
   }
   layout.project = id
@@ -685,13 +801,20 @@ function go(id, tab, keepTree = false) {
     if (!space().tabs.some((t) => t.id === tab.id)) space().tabs.push(tab)
     space().active = tab.id
   }
-  markRead(chat())
   save()
   render(keepTree)
-  if (destination && !tab) $('#projects .project.active')?.scrollIntoView({ block: 'nearest' })
+  if (destination && !tab) $('#projects [aria-current=true]')?.scrollIntoView({ block: 'nearest' })
 }
 function openTab(type, props = {}, pid = layout.project) {
   go(pid, { id: uid(), project: pid, type, ...props })
+}
+function showTerminal(tab) {
+  if (layout.project === tab.project) return go(tab.project, tab)
+  // A slow shell startup must not pull the user back to a previous checkout.
+  const owner = space(tab.project)
+  owner.tabs.push(tab)
+  owner.active = tab.id
+  save()
 }
 function openChat(id) {
   const c = state.chats[id]
@@ -757,13 +880,19 @@ function closeTabs(targets, exited = false) {
   return close()
 }
 async function reopen() {
-  const t = space().closed[0]
+  const closed = space().closed
+  const t = closed[0]
   if (!t) return
   if (t.tree) {
-    t.tree = await startShell(t.project)
+    const tree = await startShell(t.project)
+    const index = closed.indexOf(t)
+    if (index < 0 || space(t.project).closed !== closed) return api('stop', { id: tree.id })
+    closed.splice(index, 1)
+    t.tree = tree
     t.focus = t.tree.id
+    return showTerminal(t)
   }
-  space().closed.shift()
+  closed.shift()
   if (t.chat && space().tabs.some((open) => open.chat === t.chat)) openChat(t.chat)
   else go(t.project, t)
 }
@@ -990,6 +1119,79 @@ function addProject(group) {
   host.oninput = exe.oninput = reset
   discover()
 }
+const removeLabel = () => L('Remove worktree', 'Eliminar worktree')
+function projectMenu(event) {
+  const row = event.target.closest('.project, .root-ref, .git-ref')
+  if (!row) return
+  releaseProject()
+  const open = $('[data-act=project], [data-act=openRef]', row)
+  const ref = open.dataset.act === 'openRef' ? JSON.parse(open.dataset.val) : null
+  const id = ref ? ref[0] : open.dataset.val
+  const p = state.projects[id]
+  if (!p) return
+  const { item, divider, show } = contextMenu(ref ? ref[1] : p.name, () => !!state.projects[id])
+  item(L('Open', 'Abrir'), () => (ref ? openRef(...ref) : go(id)), 'folder')
+  item(L('Copy path', 'Copiar ruta'), () => copyRef(ref ? ref[2] : p.root), 'copy')
+  if (!ref) {
+    divider()
+    if (!p.parent) item(L('New worktree', 'Nuevo worktree'), () => newChat(p, true), 'git-branch')
+    item(L('Settings', 'Ajustes'), () => projectSettings(id), 'settings')
+  }
+  if (row.dataset.removal) {
+    divider()
+    item(removeLabel(), () => removeWorktree(...JSON.parse(row.dataset.removal)), 'trash-2').className =
+      'removed'
+  }
+  show(event, event.target.closest('button') || row)
+}
+left.oncontextmenu = projectMenu
+function removeWorktree(parent, { name, worktree, head }) {
+  const p = state.projects[parent]
+  const target = projects().find((item) => item.parent === parent && item.root === worktree)
+  const el = form(
+    L('Remove worktree?', '¿Eliminar worktree?'),
+    `<strong>${esc(name)}</strong><small>${esc(machine(p))} · ${esc(worktree)}</small>
+     <p>${L('Git will delete this directory. Your branches and chat history will be kept.', 'Git eliminará este directorio. Se conservarán las ramas y el historial de chats.')}</p>`,
+    async () => {
+      await flush()
+      if (conflict) throw Error(L('Reload the workspace first.', 'Primero recarga el espacio de trabajo.'))
+      try {
+        await api('removeWorktree', { project: parent, branch: name, worktree, head, confirmed: true })
+      } catch (e) {
+        const reason = {
+          "Close the worktree's terminals first": 'Cierra primero las terminales del worktree.',
+          'Save file drafts first': 'Guarda primero los cambios en los archivos.',
+          'Worktree has connected agents, pending requests or queued messages':
+            'Hay agentes conectados, solicitudes pendientes o mensajes en cola en este worktree.',
+          'Worktree changed. Refresh the project and try again.':
+            'El worktree cambió. Actualiza el proyecto e inténtalo de nuevo.',
+          'Worktree has changes, untracked or ignored files. Move or save them first.':
+            'Hay cambios o archivos sin seguimiento o ignorados. Guárdalos fuera del worktree antes de eliminarlo.',
+          'Create a branch for this detached commit before removing the worktree.':
+            'Crea una rama para conservar este commit antes de eliminar el worktree.',
+        }[e.message]
+        throw Error(L(e.message, reason || e.message))
+      } finally {
+        refreshBranches(p)
+      }
+      // Keep the registration and drafts for a future checkout at the same path.
+      if (target) {
+        layout.removedWorktrees ??= []
+        layout.removedWorktrees.push(target.id)
+        if (layout.project === target.id) go(parent)
+        else {
+          save()
+          sidebar()
+          icons()
+        }
+        await flush()
+      }
+      notice(L('Worktree removed', 'Worktree eliminado'), 2000)
+    },
+    removeLabel(),
+  )
+  $('footer [data-act=dismiss]', el).focus()
+}
 async function projectSettings(id) {
   const p = state.projects[id]
   const data = await api('profiles', { host: p.host, exe: p.exe })
@@ -1011,12 +1213,13 @@ function permissionModes() {
   if (state.desktop) modes.push(['yolo', 'YOLO'])
   return modes
 }
+const worktreePath = (p, branch) => `${p.root}-${branch.replaceAll('/', '-')}`
 function newChat(p = project(), worktreeOnly = false) {
   if (!p) return addProject()
   const currentBranch = L('Current branch', 'Rama actual')
   const newTree = L('New worktree and branch', 'Nuevo worktree y rama')
   const el = form(
-    worktreeOnly ? newTree : L('Agent chat', 'Chat de agente'),
+    worktreeOnly ? L('New worktree', 'Nuevo worktree') : L('Agent chat', 'Chat de agente'),
     `<p>${esc(machine(p))} · ${esc(p.root)}</p>` +
       (worktreeOnly
         ? ''
@@ -1029,25 +1232,35 @@ function newChat(p = project(), worktreeOnly = false) {
       (p.parent
         ? ''
         : `<fieldset class="tree-fields">
+        ${worktreeOnly ? select('existing', L('Branch', 'Rama'), [['', L('New branch', 'Nueva rama')]], '') : ''}
         ${input('branch', L('New branch', 'Nueva rama'))}
         ${input('root', L('New worktree directory', 'Directorio del nuevo worktree'))}
-        <small>${L('Git will create this directory from HEAD.', 'Git creará este directorio a partir de HEAD.')}</small>
+        <small>${L('Git will create a separate directory. The current checkout stays unchanged.', 'Git creará otro directorio. La carpeta actual quedará intacta.')}</small>
       </fieldset>`) +
       select('profile', L('Profile', 'Perfil'), p.profiles, p.profile) +
       (worktreeOnly ? '' : select('permission', L('Permissions', 'Permisos'), permissionModes(), 'profile')),
     async (q) => {
+      if (q.existing) return openRef(p.id, q.existing, '', q.root, q.profile)
       const create = async () => {
         let target = p
         if (worktreeOnly || q.target === 'new') {
-          target = await api('add', {
-            parent: p.id,
-            profile: q.profile,
-            branch: q.branch,
-            name: q.branch,
-            root: q.root,
-          })
-          state.projects[target.id] = target
-          go(target.id)
+          if (
+            layout.removedWorktrees?.some(
+              (id) => state.projects[id]?.parent === p.id && state.projects[id].root === q.root,
+            )
+          ) {
+            target = await openRef(p.id, q.branch, '', q.root, q.profile, true)
+          } else {
+            target = await api('add', {
+              parent: p.id,
+              profile: q.profile,
+              branch: q.branch,
+              name: q.branch,
+              root: q.root,
+            })
+            state.projects[target.id] = target
+            go(target.id)
+          }
           if (worktreeOnly) return
           modal.close()
         }
@@ -1074,7 +1287,7 @@ function newChat(p = project(), worktreeOnly = false) {
     },
     worktreeOnly ? L('Create worktree', 'Crear worktree') : L('Start chat', 'Iniciar chat'),
   )
-  const { target, branch, root } = el.elements
+  const { target, branch, root, existing } = el.elements
   if (target) {
     api('branch', { project: p.id })
       .then((name) => {
@@ -1092,8 +1305,20 @@ function newChat(p = project(), worktreeOnly = false) {
     let suggested = ''
     branch.oninput = () => {
       if (root.value !== suggested) return
-      suggested = branch.value ? `${p.root}-${branch.value.replaceAll('/', '-')}` : ''
+      const name = existing?.value || branch.value
+      suggested = name ? worktreePath(p, name) : ''
       root.value = suggested
+    }
+    if (existing) {
+      existing.onchange = () => {
+        branch.closest('label').hidden = branch.disabled = !!existing.value
+        branch.oninput()
+      }
+      api('branches', { project: p.id })
+        .then((rows) => {
+          for (const row of rows) if (!row.worktree) existing.add(new Option(row.name, row.name))
+        })
+        .catch((e) => ($('output', el).textContent = e.message))
     }
   }
 }
@@ -1103,6 +1328,7 @@ const reconnecting = new Map()
 // Only restore an existing session when its chat is on screen. The service
 // verifies the profile and directory and serializes claims across clients.
 async function reconnect(c) {
+  if (layout.removedWorktrees?.includes(c.project)) return
   if (c.connected) {
     reconnecting.delete(c.id)
     return
@@ -1235,6 +1461,7 @@ function showChat() {
   if (!small.matches) promptEditor.last().focus()
 }
 async function send(enqueue = false) {
+  if (layout.removedWorktrees?.includes(layout.project)) return
   if (microphone?.active)
     return notice(L('Stop dictation before sending.', 'Detén el dictado antes de enviar.'))
   const t = current(),
@@ -1424,10 +1651,17 @@ function messages() {
     messages()
     icons()
   }
-  const canCheck = (state.desktop && window.ipc) || state.chatTools
+  const removed = layout.removedWorktrees?.includes(c.project)
+  const canCheck = !removed && ((state.desktop && window.ipc) || state.chatTools)
   if (canCheck) recoverActivity(c, list, refreshActivity)
   // Refresh once per completed turn, never per streamed token or word.
-  if (state.fileSearch && c.messages.length && c.state !== 'working' && list.indexed !== c.messages.length) {
+  if (
+    !removed &&
+    state.fileSearch &&
+    c.messages.length &&
+    c.state !== 'working' &&
+    list.indexed !== c.messages.length
+  ) {
     const count = (list.indexed = c.messages.length)
     api('fileReferences', { id: c.id })
       .then((names) => {
@@ -1446,6 +1680,19 @@ function messages() {
     list.dataset.stamp = `${c.id}:${c.updated}:${html.length}`
     for (const d of $$('details', list)) d.open = expanded.includes(d.dataset.index)
     list.dataset.loaded = '1'
+  }
+  // The caller replaces icon placeholders after messages(), changing each turn's height in WebKit.
+  if (follow)
+    queueMicrotask(() => {
+      list.scrollTop = list.scrollHeight
+    })
+  if (removed) {
+    $('.compose').hidden = true
+    $('#usage').textContent = L(
+      'Worktree removed. Recreate it at the same path to resume.',
+      'Worktree eliminado. Vuelve a crearlo en la misma ruta para continuar.',
+    )
+    return
   }
   const model = c.options?.find((o) => o.id === 'model')?.currentValue || c.models?.currentModelId
   const busy = c.state === 'working' || c.pending.length
@@ -1511,7 +1758,6 @@ function messages() {
     c,
     `${dot(c)}${esc(status()[c.state])} · ${esc(c.profile)}${pendingChange ? L(' · Change pending', ' · Cambio pendiente') : ''}`,
   )
-  if (follow) list.scrollTop = list.scrollHeight
 }
 async function toolReport(turn) {
   const { id, profile } = chat()
@@ -1733,6 +1979,7 @@ async function openFile(path) {
   const index = closed.findIndex((t) => t.type === 'file' && t.path === path && t.draft !== t.original)
   if (index >= 0) return go(p.id, closed.splice(index, 1)[0])
   const original = await api('read', { project: p.id, path })
+  if (layout.project !== p.id) return
   openTab('file', { path, original, draft: original }, p.id)
 }
 async function openReference(path, webUrl) {
@@ -1804,7 +2051,7 @@ function refreshChanges() {
 }
 function related() {
   const p = project()
-  return projects().filter((x) => x.id === p.id || x.parent === p.id)
+  return Object.values(state.projects).filter((x) => x.id === p.id || x.parent === p.id)
 }
 function historyRows() {
   const rows = $('#historyRows')
@@ -2074,12 +2321,16 @@ window.addEventListener('ade-notifications', ({ detail }) => {
           'macOS también controla los avisos y sonidos de Hermes ADE Alerts.',
         )
 })
-window.addEventListener('focus', () => checkNotifications())
+window.addEventListener('focus', () => {
+  checkNotifications()
+  if (state) refreshBranches()
+})
 window.addEventListener('ade-tray', (event) => {
   if (!state?.desktop || modal.open) return
   if (event.detail === 'clear') {
     sessions().forEach(markRead)
     sidebar()
+    tabs()
     icons()
   } else if (event.detail === 'completed') {
     const latest = sessions().find(unread)
@@ -2312,7 +2563,7 @@ const commands = () => ({
   history: ['⌘⇧H', panels().history],
   left: ['⌘B', L('Toggle projects', 'Mostrar u ocultar proyectos')],
   rightPanel: ['⌘L', L('Toggle inspector', 'Mostrar u ocultar inspector')],
-  worktree: ['⌘⇧N', L('New worktree and branch', 'Nuevo worktree y rama')],
+  worktree: ['⌘⇧N', L('New worktree', 'Nuevo worktree')],
   settings: ['⌘,', L('Settings', 'Ajustes')],
   keys: ['⌘⇧/', L('Keyboard shortcuts', 'Atajos de teclado')],
   choose: ['⌘T', L('New tab', 'Nueva pestaña')],
@@ -2531,8 +2782,8 @@ function dispatch(action, value) {
     case 'toggleGroup':
     case 'toggleProject':
       return toggleProjects(action, value)
-    case 'copyRef':
-      return copyRef(value)
+    case 'openRef':
+      return openRef(...JSON.parse(value))
     case 'renameGroup':
       return form(
         L('Rename group', 'Renombrar grupo'),
@@ -2551,8 +2802,6 @@ function dispatch(action, value) {
       return newChat(state.projects[value || project().parent || project().id], true)
     case 'project':
       return go(value)
-    case 'projectSettings':
-      return projectSettings(value)
     case 'choose':
       return chooser()
     case 'palette':
@@ -2562,6 +2811,7 @@ function dispatch(action, value) {
     case 'settings':
       return settings()
     case 'activity':
+      selectedRef = null
       activity = true
       drawer = ''
       return render()
@@ -2603,7 +2853,9 @@ function dispatch(action, value) {
     }
     case 'terminal': {
       const id = project().id
-      return startShell(id).then((tree) => openTab('terminal', { tree, focus: tree.id }, id))
+      return startShell(id).then((tree) =>
+        showTerminal({ id: uid(), project: id, type: 'terminal', tree, focus: tree.id }),
+      )
     }
     case 'right':
     case 'down':
@@ -2725,6 +2977,7 @@ document.addEventListener(
   'click',
   safe((e) => {
     const b = e.target.closest('[data-act]')
+    if (b?.dataset.act === 'projectMenu') return projectMenu(e)
     if (b?.dataset.act === 'copyCode' || b?.dataset.act === 'copyMessage') {
       const source =
         b.dataset.act === 'copyCode'

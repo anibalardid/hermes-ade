@@ -65,6 +65,64 @@ pub fn run(host: &str, request: &Value) -> Result<Value> {
     python(host, include_str!("host.py"), request)
 }
 
+pub fn remove_worktree(state: &Value, q: &Value) -> Result<Value> {
+    let parent = field(q, "project")?;
+    let project = &state["projects"][parent];
+    ensure!(
+        q["confirmed"] == true && project["parent"] == "",
+        "Confirm removal from the project"
+    );
+    let path = std::path::Path::new(field(q, "worktree")?);
+    for other in state["projects"].as_object().unwrap().values() {
+        if other["host"] != project["host"] {
+            continue;
+        }
+        let root = std::path::Path::new(field(other, "root")?);
+        if !root.starts_with(path) {
+            continue;
+        }
+        ensure!(
+            root == path && other["parent"] == parent,
+            "Cannot remove a project directory"
+        );
+        let id = field(other, "id")?;
+        let space = &state["layout"]["spaces"][id];
+        for tab in ["tabs", "closed"]
+            .into_iter()
+            .flat_map(|k| space[k].as_array().into_iter().flatten())
+        {
+            ensure!(
+                tab["type"] != "file" || tab["draft"] == tab["original"],
+                "Save file drafts first"
+            );
+        }
+        ensure!(
+            !space["tabs"]
+                .as_array()
+                .is_some_and(|tabs| tabs.iter().any(|t| t["type"] == "terminal")),
+            "Close the worktree's terminals first"
+        );
+        for chat in state["chats"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|c| c["project"] == id)
+        {
+            ensure!(
+                chat["state"] != "working"
+                    && chat["connected"] != true
+                    && !["pending", "outbox"]
+                        .iter()
+                        .any(|k| chat[*k].as_array().is_some_and(|a| !a.is_empty())),
+                "Worktree has connected agents, pending requests or queued messages"
+            );
+        }
+    }
+    let mut request = q.clone();
+    request["root"] = field(project, "root")?.into();
+    run(project["host"].as_str().unwrap_or(""), &request)
+}
+
 pub fn file_references(project: &Value) -> Result<Value> {
     run(
         project["host"].as_str().unwrap_or(""),
