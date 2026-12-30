@@ -2113,7 +2113,27 @@ function settings(initial = 'general') {
       'terminal',
       'Terminal',
       'terminal',
-      input('font', L('Font family', 'Familia tipográfica'), layout.font || '', 'placeholder="Menlo"') +
+      select(
+        'font',
+        L('Font family', 'Familia tipográfica'),
+        [
+          ...new Set(
+            [
+              'Menlo',
+              'Monaco',
+              'SF Mono',
+              'Courier New',
+              'JetBrains Mono',
+              'Fira Code',
+              'Source Code Pro',
+              'Cascadia Code',
+              'IBM Plex Mono',
+              layout.font,
+            ].filter(Boolean),
+          ),
+        ],
+        layout.font || 'Menlo',
+      ) +
         select(
           'fontSize',
           L('Font size', 'Tamaño de letra'),
@@ -2299,9 +2319,21 @@ function bindings() {
 }
 function shortcuts(el, keys) {
   const list = $('.keylist', el)
+  const defaults = commands()
+  function updateButton(key) {
+    const b = $(`[data-clear-key="${key}"]`, list)
+    const clear = !!keys[key]
+    b.title = clear ? L('Clear shortcut', 'Borrar atajo') : L('Restore default', 'Restaurar predeterminado')
+    b.setAttribute('aria-label', `${b.title}: ${defaults[key][1]}`)
+    b.innerHTML = icon(clear ? 'x' : 'refresh-cw')
+  }
+  for (const k of Object.keys(defaults)) updateButton(k)
+  icons()
   el.elements.search.oninput = (e) => filtered(list, e.target.value, '.key-row')
   function assign(key, value) {
     keys[key] = el.elements.namedItem(key).value = value
+    updateButton(key)
+    if (el.isConnected) icons()
     $('output', el).textContent = ''
   }
   function capture(e, k, root, update) {
@@ -2329,7 +2361,14 @@ function shortcuts(el, keys) {
     const button = e.target.closest('button')
     if (!button) return
     const { editKey: k, clearKey } = button.dataset
-    if (clearKey) return assign(clearKey, '')
+    if (clearKey) {
+      const value = keys[clearKey] ? '' : defaults[clearKey][0]
+      const taken = value && Object.keys(defaults).find((k) => k !== clearKey && keys[k] === value)
+      if (taken)
+        return ($('output', el).textContent =
+          `${L('Already used by', 'Ya asignado a')}: ${defaults[taken][1]}`)
+      return assign(clearKey, value)
+    }
     const dialog = form(
       commands()[k][1],
       `<p>${L('Press a shortcut with ⌘, ⌃ or ⌥. Press Delete to clear it.', 'Pulsa una combinación con ⌘, ⌃ u ⌥. Pulsa Suprimir para borrar el atajo.')}</p>
@@ -2346,7 +2385,11 @@ function shortcuts(el, keys) {
     }
   }
   $('[data-act=defaults]', el).onclick = () => {
-    for (const [key, [val]] of Object.entries(commands())) keys[key] = el.elements.namedItem(key).value = val
+    for (const [key, [val]] of Object.entries(defaults)) {
+      keys[key] = el.elements.namedItem(key).value = val
+      updateButton(key)
+    }
+    icons()
     $('output', el).textContent = ''
   }
 }
