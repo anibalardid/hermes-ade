@@ -68,6 +68,37 @@ test('sent messages keep line breaks without changing Markdown in replies', asyn
   assert.equal(await page.locator('.assistant p').innerText(), 'One paragraph')
 })
 
+test('response metrics stay with their turn and never use the session total', async (t) => {
+  const { data, page, open } = await workspace(t)
+  data.layout.lang = 'es'
+  data.layout.spaces.p.tabs[0].draft = ''
+  const chat = data.chats.a
+  chat.title = 'Revisar el historial'
+  chat.tokens = { totalTokens: 99123 }
+  chat.messages = [
+    {
+      role: 'user',
+      content: 'Revisa el historial.\nResume los cambios.',
+      time: 1000,
+      durationMs: 62900,
+      turnTokens: 12345,
+    },
+    { role: 'assistant', content: 'El historial conserva los cambios de cada proyecto.', time: 2500 },
+    { role: 'user', content: '¿Incluye los borradores?', time: 65000, durationMs: 550 },
+    { role: 'assistant', content: 'Los borradores se guardan por separado.', time: 65100 },
+  ]
+  await open()
+  const metrics = page.locator('.turn-metrics')
+  assert.equal(await metrics.first().innerText(), 'Tiempo de respuesta: 1 min 2 s · 12.345 tokens')
+  assert.equal(await metrics.last().innerText(), 'Tiempo de respuesta: <1 s')
+  for (const width of [1440, 768, 390]) {
+    await page.setViewportSize({ width, height: 840 })
+    assert.ok(await metrics.first().evaluate((el) => el.scrollWidth <= el.clientWidth))
+    if (process.env.ADE_SCREENSHOTS)
+      await page.screenshot({ path: `${process.env.ADE_SCREENSHOTS}/metrics-${width}.png` })
+  }
+})
+
 test('returning to a chat shows the last line after the composer fits its draft', async (t) => {
   const { data, page, open } = await workspace(t)
   await open()

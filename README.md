@@ -103,6 +103,7 @@ Click **Usage** below the chat composer. ADE reads the current session on the pr
 
 - **Context window** shows the current occupancy and remaining capacity when Hermes supplies both values. A session can process more tokens than fit in one window.
 - **Session tokens** include input, cache reads, cache writes and output. Reasoning tokens are already part of output. ADE shows actual USD charges when available and labels estimates separately. A zero estimate may exclude a subscription.
+- **Response time** runs from the start of a turn through completion, including tools and time waiting for your input. For older replies, **≈** marks a duration recovered from matching history. Each reply shows its token count when ADE can measure the change in the same session’s counters. Restart the background service when safe after upgrading to start recording these measurements.
 - **Models and subagents** show individual counters when Hermes exposes them. The proxy may only return a session total and a limited list of recent children. ADE keeps these figures separate to avoid counting the same work twice.
 - **Provider limits** shows reported, unexpired quotas for models used by the conversation and its subagents. Account limits can be shared with other chats. A dash means the data is missing.
 - When Hermes streams public text, it appears in the chat. During a proxy turn, ADE also checks for a public update and shows recent tool activity with elapsed time. Some models send their first public text at the end. Private reasoning stays hidden.

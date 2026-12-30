@@ -68,6 +68,7 @@ while [ "$1" != "--" ]; do shift; done
 test "$2" = "test@fixture"
 test "$#" = 3
 export HERMES_HOME="$ADE_HOME/ssh-home"
+export ADE_TEST_HOST_USAGE=1
 exec /bin/sh -c "$3"
 `,
     { mode: 0o700 },
@@ -1316,6 +1317,10 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     }
     assert.ok(await page.locator('#progress').isHidden())
     assert.equal(await page.locator('.assistant strong').textContent(), 'Done')
+    await page
+      .locator('.turn-metrics')
+      .filter({ hasText: /Response time: .* s · 1,200 tokens/ })
+      .waitFor()
     let speech
     await page.route(url, (route) => {
       if (route.request().postDataJSON().op !== 'speak') return route.continue()
@@ -1384,6 +1389,11 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     await page.fill('#prompt', 'Text only')
     await page.press('#prompt', 'Enter')
     await page.getByText('Only an answer', { exact: true }).waitFor()
+    await page
+      .locator('.turn-metrics')
+      .last()
+      .filter({ hasText: /475 tokens/ })
+      .waitFor()
     await page.locator('.assistant td').getByText('Passed').waitFor()
     await page.locator('.assistant blockquote a[href="https://example.invalid/docs"]').waitFor()
     await page.locator('.assistant a[href="https://example.invalid/security"]').waitFor()
@@ -2164,6 +2174,8 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
       const userTexts = async () =>
         (await chat()).messages.filter((m) => m.role === 'user').map((m) => m.content)
       assert.deepEqual((await userTexts()).slice(-3), ['Wait for permission', 'Queue one', 'Queue two'])
+      await until(async () => (await chat()).messages.at(-2).turnTokens === 80)
+      assert.equal((await chat()).messages.at(-4).turnTokens, 250)
       assert.equal((await chat()).options[0].currentValue, 'first')
       await until(() => page.evaluate(() => window.nativeEvents.includes('tray:[0,1,0]')))
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('ade-tray', { detail: 'completed' })))
@@ -2244,6 +2256,18 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     const remoteId = await api('chat', { project: remote.id, profile: 'default', permission: 'profile' })
     const remoteChat = async () => (await api('state')).chats[remoteId]
     await until(async () => (await remoteChat()).connected)
+    const sshHome = join(home, 'ssh-home')
+    await mkdir(sshHome, { recursive: true })
+    const dbPath = join(sshHome, 'state.db')
+    execFileSync('python3', [
+      '-c',
+      `import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("CREATE TABLE sessions(id,parent_session_id,session_key,end_reason,cwd,input_tokens,output_tokens,cache_read_tokens)")
+    db.execute("INSERT INTO sessions VALUES('demo',NULL,'test',NULL,?,100,40,80)", (sys.argv[2],))`,
+      dbPath,
+      remote.root,
+    ])
     await api('send', { id: remoteId, text: 'Review changes' })
     await until(async () => (await remoteChat()).pending.length === 1)
     await api('reply', { id: remoteId, request: 83, option: 'yes' })
@@ -2255,20 +2279,24 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     assert.equal(cmd.startContent[0].content.text, '$ pwd')
     assert.equal(cmd.content[0].content.text, root)
     assert.ok(!JSON.stringify(activity).includes('private test content'))
+    await until(async () => (await remoteChat()).messages[0].turnTokens === 220)
+    execFileSync('python3', [
+      '-c',
+      `import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE sessions SET input_tokens=175,output_tokens=65")`,
+      dbPath,
+    ])
     await api('send', { id: remoteId, text: 'Queue one' })
-    await until(async () => (await remoteChat()).state === 'completed')
+    await until(async () => (await remoteChat()).messages.at(-2).turnTokens === 100)
     const saved = (await remoteChat()).messages
     const turn = saved.length - 2
-    const sshHome = join(home, 'ssh-home')
-    await mkdir(sshHome, { recursive: true })
     execFileSync('python3', [
       '-c',
       `
 import sqlite3,sys
 db=sqlite3.connect(sys.argv[1])
 db.executescript("""
-CREATE TABLE sessions(id,parent_session_id,session_key,end_reason);
-INSERT INTO sessions VALUES('demo',NULL,'test',NULL);
 CREATE TABLE messages(id,session_id,role,timestamp,content,tool_name,tool_call_id,tool_calls,reasoning,reasoning_content);
 """)
 db.executemany("INSERT INTO messages VALUES(?,'demo',?,?,?,?,NULL,NULL,NULL,NULL)",[
@@ -2276,7 +2304,7 @@ db.executemany("INSERT INTO messages VALUES(?,'demo',?,?,?,?,NULL,NULL,NULL,NULL
  (2,'tool',float(sys.argv[2]),'SSH result','read_file'),
  (3,'assistant',float(sys.argv[3]),'Only an answer',None)])
 db.commit()`,
-      join(sshHome, 'state.db'),
+      dbPath,
       String(saved[turn].time / 1000),
       String(saved[turn + 1].time / 1000),
     ])

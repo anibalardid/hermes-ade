@@ -1,6 +1,6 @@
 use super::{
     Shared, gateway,
-    host::{command, field, project_context},
+    host::{command, field, project_context, session_usage},
     id, now,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -174,6 +174,62 @@ fn begin_prompt(c: &mut Value, text: &str) {
     c["updated"] = json!(now());
     c["state"] = json!("working");
     c["error"] = Value::Null;
+}
+
+// Hermes reports cumulative counters. A forwarding ACP agent can report zero
+// even when the proxy recorded the entire turn.
+fn host_counter(data: &Value) -> Option<(String, u64)> {
+    if data["proxyUnavailable"] == true {
+        return None;
+    }
+    let row = &data["session"];
+    let total = row["input_tokens"]
+        .as_u64()?
+        .checked_add(row["output_tokens"].as_u64()?)?
+        .checked_add(row["cache_read_tokens"].as_u64().unwrap_or(0))?
+        .checked_add(row["cache_write_tokens"].as_u64().unwrap_or(0))?;
+    Some((
+        format!("{}:{}", data["source"], data["sessionId"].as_str()?),
+        total,
+    ))
+}
+
+fn turn_tokens(
+    before: Option<&(String, u64)>,
+    after: Option<&(String, u64)>,
+    fresh: bool,
+) -> Option<u64> {
+    let (scope, total) = after?;
+    let base = match before {
+        Some((previous, count)) if previous == scope => *count,
+        None if fresh => 0,
+        _ => return None,
+    };
+    total.checked_sub(base).filter(|n| *n > 0)
+}
+
+#[test]
+fn turn_usage_requires_consecutive_counters_from_the_same_session() {
+    let mut data = json!({"source":"proxy","sessionId":"a","session":{
+        "input_tokens":10,"output_tokens":20,"reasoning_tokens":5,
+        "cache_read_tokens":50,"cache_write_tokens":2}});
+    let first = host_counter(&data);
+    assert_eq!(turn_tokens(None, first.as_ref(), true), Some(82));
+    assert_eq!(turn_tokens(None, first.as_ref(), false), None);
+    data["session"]["output_tokens"] = json!(31);
+    let second = host_counter(&data);
+    assert_eq!(
+        turn_tokens(first.as_ref(), second.as_ref(), false),
+        Some(11)
+    );
+    assert_eq!(turn_tokens(second.as_ref(), first.as_ref(), false), None);
+    data["sessionId"] = json!("b");
+    assert_eq!(
+        turn_tokens(first.as_ref(), host_counter(&data).as_ref(), false),
+        None
+    );
+    data["proxyUnavailable"] = json!(true);
+    assert!(host_counter(&data).is_none());
 }
 
 fn has_queue(c: &Value) -> bool {
@@ -709,6 +765,13 @@ fn run(app: &Shared, key: &str, mut conn: Connection, project: Value, chat: Valu
         c["options"] = result["configOptions"].clone();
         c["models"] = result["models"].clone();
     })?;
+    let read_counter = || {
+        session_usage(&project, &json!({"profile":profile,"sid":sid}), false)
+            .ok()
+            .and_then(|data| host_counter(&data))
+    };
+    let mut fresh = !existing;
+    let mut previous = if existing { read_counter() } else { None };
     let mut calls = HashMap::new();
     let mut queued: HashMap<String, Value> = HashMap::new();
     loop {
@@ -786,6 +849,7 @@ fn run(app: &Shared, key: &str, mut conn: Connection, project: Value, chat: Valu
                 };
                 let prompt = q["op"] == "send";
                 let mut next = None;
+                let mut turn = None;
                 change(app, key, |c| {
                     if prompt {
                         c["pending"] = json!([]);
@@ -793,6 +857,17 @@ fn run(app: &Shared, key: &str, mut conn: Connection, project: Value, chat: Valu
                         c["stopReason"] = v["result"]["stopReason"].clone();
                         c["phase"] = Value::Null;
                         c["updated"] = json!(now());
+                        if let Some(index) = c["messages"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .rposition(|m| m["role"] == "user")
+                            && let Some(start) = c["messages"][index]["time"].as_u64()
+                            && v["result"]["stopReason"] == "end_turn"
+                        {
+                            c["messages"][index]["durationMs"] = json!(now().saturating_sub(start));
+                            turn = Some(index);
+                        }
                         if !v["result"]["usage"].is_null() {
                             c["tokens"] = v["result"]["usage"].clone()
                         }
@@ -822,6 +897,23 @@ fn run(app: &Shared, key: &str, mut conn: Connection, project: Value, chat: Valu
                     for (_, setting) in queued.drain() {
                         conn.tx.send(Event::Client(setting))?
                     }
+                    // Publish completion before reading host counters. The next
+                    // prompt cannot reach Hermes until this snapshot is taken.
+                    let current = v["result"]["usage"]["totalTokens"]
+                        .as_u64()
+                        .filter(|n| *n > 0)
+                        .map(|n| ("acp".to_owned(), n))
+                        .or_else(read_counter);
+                    if let Some(index) = turn
+                        && let Some(tokens) =
+                            turn_tokens(previous.as_ref(), current.as_ref(), fresh)
+                    {
+                        change(app, key, |c| {
+                            c["messages"][index]["turnTokens"] = json!(tokens)
+                        })?;
+                    }
+                    previous = current;
+                    fresh = false;
                 }
             }
         }

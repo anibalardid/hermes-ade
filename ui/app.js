@@ -1665,6 +1665,18 @@ async function readReply(index) {
     finish(failure)
   }
 }
+function turnMetrics(prompt, remote) {
+  const ms = prompt.durationMs ?? (remote?.time === prompt.time ? remote?.elapsedMs : null)
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  const duration = ms < 1000 ? '<1 s' : elapsed(ms)
+  const tokens = prompt.turnTokens
+  const usage =
+    Number.isSafeInteger(tokens) && tokens > 0
+      ? ` · ${tokens.toLocaleString(document.documentElement.lang)} ${tokens === 1 ? 'token' : 'tokens'}`
+      : ''
+  const label = L('Response time', 'Tiempo de respuesta')
+  return `<small class="turn-metrics">${label}: ${prompt.durationMs == null ? '≈ ' : ''}${esc(duration)}${usage}</small>`
+}
 function transcript(c, remoteTurns, fileNames) {
   const html = []
   const model = c.options?.find((o) => o.id === 'model')?.currentValue || c.models?.currentModelId
@@ -1773,7 +1785,7 @@ function transcript(c, remoteTurns, fileNames) {
           ? L('Preparing audio…', 'Preparando audio…')
           : esc(turnState)
       const content = reply.length
-        ? `<div class="turn-content">${reply.join('')}</div>`
+        ? `<div class="turn-content">${reply.join('')}${working ? '' : turnMetrics(c.messages[start], remote)}</div>`
         : working
           ? ghost
           : ''

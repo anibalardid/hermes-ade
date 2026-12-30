@@ -250,6 +250,9 @@ def match_turns(local, remote, turn=None):
                 != reply["content"].strip()):
             continue
         turns[i] = {"time": prompt["time"], "events": list(events(rows, turn is not None))}
+        elapsed = rows[-1]["timestamp"] - remote[starts[j]]["timestamp"]
+        if elapsed > 0:
+            turns[i]["elapsedMs"] = round(elapsed * 1000)
     return turns
 
 
@@ -402,7 +405,7 @@ def usage(chat, home=None):
         session = rows("sessions", "id=? AND cwd=?", (sid, chat["root"]))
         if not session:
             return {}
-        result = {"source": "local", "session": session[0]}
+        result = {"source": "local", "session": session[0], "sessionId": sid}
         if chat.get("detail"):
             result["models"] = rows("session_model_usage", "session_id=?", (sid,))
             children = rows("sessions", "parent_session_id=? AND source='subagent'", (sid,))
@@ -418,7 +421,7 @@ def usage(chat, home=None):
         result["proxyUnavailable"] = True
         return result
     # Never add a forwarded request to its local mirror or attribute global usage to it.
-    result = {"source": "proxy", "session": metrics(remote)}
+    result = {"source": "proxy", "session": metrics(remote), "sessionId": sid}
     if chat.get("detail"):
         page = proxy_get(url, key, "/api/sessions?source=subagent&include_children=true&limit=200")
         if isinstance(page.get("data"), list):

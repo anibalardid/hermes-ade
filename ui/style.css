@@ -2377,6 +2377,13 @@ summary {
 .turn-content {
   padding: 14px 16px;
 }
+.turn-metrics {
+  display: block;
+  margin-top: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+}
 .turn-content > .message {
   margin-bottom: 0;
 }

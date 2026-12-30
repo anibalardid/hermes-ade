@@ -41,6 +41,7 @@ class ProxyActivityTest(unittest.TestCase):
                 get.assert_not_called()
                 report = activity.usage(q, home)
             self.assertEqual(report["source"], "proxy")
+            self.assertEqual(report["sessionId"], "a")
             self.assertEqual(report["session"]["cache_read_tokens"], 60)
             self.assertEqual(report["session"]["actual_cost_usd"], 0)
             self.assertEqual(len(report["children"]), 1)
@@ -98,7 +99,9 @@ class ProxyActivityTest(unittest.TestCase):
             self.assertEqual([m["kind"] for m in summary["events"]], ["think", "execute"])
             self.assertNotIn("output", summary["events"][1])
             live = activity.activity(dict(chat, turn=0, live=True, messages=chat["messages"][:1]), home)
-            self.assertEqual(live[0], summary)
+            self.assertEqual(summary["elapsedMs"], 3000)
+            self.assertEqual(live[0], dict(time=summary["time"], source="history",
+                                           events=summary["events"], update="done"))
             expanded = activity.activity(dict(chat, turn=0, live=True, liveDetails=True,
                                               messages=chat["messages"][:1]), home)
             self.assertEqual(expanded[0]["events"][0], {"kind": "think", "time": 101000})
@@ -143,6 +146,7 @@ class ProxyActivityTest(unittest.TestCase):
             dict(role="assistant", content="done", timestamp=203),
         ]
         result = activity.match_turns(local, rows)
+        self.assertEqual(result[2]["elapsedMs"], 2500)
         self.assertEqual(list(result), [2])
         self.assertEqual([e["kind"] for e in result[2]["events"]], ["think", "execute"])
         self.assertNotIn("private", json.dumps(result))

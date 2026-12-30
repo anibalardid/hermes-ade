@@ -6,6 +6,8 @@ import time
 
 
 def emit(**message):
+    if os.getenv("ADE_TEST_HOST_USAGE") and "usage" in message.get("result", {}):
+        message["result"]["usage"] = {"totalTokens": 0}
     print(json.dumps(dict(jsonrpc="2.0", **message)))
 
 
@@ -111,7 +113,8 @@ for line in sys.stdin:
             emit(method="session/update",params={"sessionId":"demo","update":{
                 "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":answer},
             }})
-            emit(id=prompt,result={"stopReason":"end_turn"})
+            total = {"Text only": 1675, "Queue one": 1450, "Queue two": 1530}[text]
+            emit(id=prompt, result={"stopReason": "end_turn", "usage": {"totalTokens": total}})
             prompt = None
             continue
         emit(method="session/update",params={"sessionId":"demo","update":{
@@ -147,5 +150,5 @@ for line in sys.stdin:
         emit(method="session/update", params={"sessionId": "demo", "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "**Done**"},
         }})
-        emit(id=prompt, result={"stopReason": "end_turn"})
+        emit(id=prompt, result={"stopReason": "end_turn", "usage": {"totalTokens": 1200}})
         prompt = None
