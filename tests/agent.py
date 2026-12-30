@@ -20,6 +20,7 @@ for line in sys.stdin:
     method = request.get("method")
     rid = request.get("id")
     if method == "initialize":
+        assert request["params"]["clientCapabilities"]["elicitation"]["form"] == {}
         emit(id=rid, result={"protocolVersion": 1})
     elif method == "session/new":
         assert request["params"]["cwd"] == os.getcwd()
@@ -64,6 +65,29 @@ for line in sys.stdin:
             assert json.dumps(os.getcwd(), ensure_ascii=False) in blocks[1]["text"]
         if text == "Drop connection":
             sys.exit(0)
+        if text == "Ask about export":
+            single = {"type": "string", "enum": ["Markdown (Recommended)", "PDF", "JSON"]}
+            for index, (question, schema, expected) in enumerate([
+                ("Export format?", single, "PDF"),
+                ("Include which files?", {"type": "array", "items": single}, ["PDF", "JSON"]),
+                ("Alternative format?", single, "HTML with links"),
+                ("Any notes?", {"type": "string"}, "For the team"),
+                ("Anything else?", single, None),
+            ]):
+                emit(id=f"form-{index}", method="elicitation/create", params={
+                    "sessionId": "demo", "mode": "form", "message": question,
+                    "requestedSchema": {"type": "object", "properties": {"answer": schema}, "required": ["answer"]},
+                })
+                reply = json.loads(next(sys.stdin))
+                assert reply["id"] == f"form-{index}"
+                assert reply["result"] == ({"action": "decline"} if expected is None else
+                                           {"action": "accept", "content": {"answer": expected}})
+            emit(method="session/update", params={"sessionId": "demo", "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Export confirmed"},
+            }})
+            emit(id=prompt, result={"stopReason": "end_turn"})
+            prompt = None
+            continue
         if text == "Review changes":
             while not os.path.exists(os.path.join(os.environ["ADE_HOME"], "waiting")):
                 time.sleep(0.05)

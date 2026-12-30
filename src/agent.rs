@@ -76,7 +76,12 @@ impl Connection {
             tx,
             serial: 0,
         };
-        let ready=conn.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"Hermes ADE","version":env!("CARGO_PKG_VERSION")}}),|_|Ok(()))?;
+        let ready = conn.call(
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},
+                "clientInfo":{"name":"Hermes ADE","version":env!("CARGO_PKG_VERSION")}}),
+            |_| Ok(()),
+        )?;
         ensure!(ready["protocolVersion"] == 1, "Unsupported ACP version");
         Ok(conn)
     }
@@ -98,15 +103,12 @@ impl Connection {
     ) -> Result<Value> {
         let held_id = params["sessionId"].clone();
         let serial = self.send(method, params)?;
-        let mut approvals = Vec::new();
+        let mut requests = Vec::new();
         loop {
             match self.rx.recv_timeout(Duration::from_secs(60))? {
                 Event::Server(v) if v.get("method").is_some() => {
-                    if method == "session/load"
-                        && v["method"] == "session/request_permission"
-                        && v["params"]["sessionId"] == held_id
-                    {
-                        approvals.push(v)
+                    if method == "session/load" && interactive(&v, &held_id) {
+                        requests.push(v)
                     } else if v.get("id").is_some() {
                         self.refuse(&v)?
                     } else if v["method"] == "session/update" && v["params"]["sessionId"] == held_id
@@ -116,7 +118,7 @@ impl Connection {
                 }
                 Event::Server(v) if v["id"] == serial => {
                     ensure!(v["error"].is_null(), "{}", v["error"]["message"]);
-                    for request in approvals {
+                    for request in requests {
                         self.tx.send(Event::Server(request))?
                     }
                     return Ok(v["result"].clone());
@@ -209,6 +211,90 @@ fn advance(c: &mut Value) -> Option<Value> {
     let text = item["text"].as_str()?;
     begin_prompt(c, text);
     Some(json!({"op":"send","text":text}))
+}
+
+fn interactive(v: &Value, sid: &Value) -> bool {
+    let params = &v["params"];
+    if v["id"].is_null() || params["sessionId"] != *sid {
+        return false;
+    }
+    if v["method"] == "session/request_permission" {
+        return true;
+    }
+    // Only Hermes' single-answer clarify form is supported.
+    let schema = &params["requestedSchema"];
+    let answer = &schema["properties"]["answer"];
+    let multi = answer["type"] == "array";
+    let item = if multi { &answer["items"] } else { answer };
+    v["method"] == "elicitation/create"
+        && params["mode"] == "form"
+        && params["message"].is_string()
+        && schema["type"] == "object"
+        && schema["properties"]
+            .as_object()
+            .is_some_and(|p| p.len() == 1)
+        && item["type"] == "string"
+        && ((!multi && item.get("enum").is_none())
+            || item["enum"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string)))
+}
+
+fn reply_result(request: &Value, q: &Value) -> Result<Value> {
+    let params = &request["params"];
+    if request["method"] == "elicitation/create" {
+        // ACP request IDs can repeat after reconnecting to the same session.
+        ensure!(request["questionId"] == q["questionId"], "Request expired");
+        if q["skip"] == true {
+            return Ok(json!({"action":"decline"}));
+        }
+        let answer = &q["answer"];
+        let nonempty = |s: &Value| s.as_str().is_some_and(|s| !s.trim().is_empty());
+        if params["requestedSchema"]["properties"]["answer"]["type"] == "array" {
+            ensure!(
+                answer
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty() && a.iter().all(nonempty)),
+                "Invalid answer"
+            );
+        } else {
+            ensure!(nonempty(answer), "Invalid answer");
+        }
+        return Ok(json!({"action":"accept","content":{"answer":answer}}));
+    }
+    ensure!(
+        q["option"].is_string()
+            && params["options"]
+                .as_array()
+                .is_some_and(|a| { a.iter().any(|o| o["optionId"] == q["option"]) }),
+        "Request expired"
+    );
+    Ok(json!({"outcome":{"outcome":"selected","optionId":q["option"]}}))
+}
+
+#[test]
+fn clarify_only_accepts_the_active_sessions_answer_form() {
+    let sid = json!("chat");
+    let mut request = json!({"id":42,"method":"elicitation/create","questionId":"current",
+    "params":{"mode":"form","sessionId":sid,"message":"Pick formats",
+    "requestedSchema":{"type":"object","properties":{"answer":{
+        "type":"array","items":{"type":"string","enum":["PDF","JSON"]}
+    }}}}});
+    assert!(interactive(&request, &sid));
+    assert!(!interactive(&request, &json!("other")));
+    for answer in [json!([]), json!([" "]), json!("PDF"), json!([1])] {
+        assert!(reply_result(&request, &json!({"questionId":"current","answer":answer})).is_err());
+    }
+    let reply = json!({"questionId":"current","answer":["HTML"]});
+    assert_eq!(
+        reply_result(&request, &reply).unwrap()["content"]["answer"],
+        json!(["HTML"])
+    );
+    request["params"]["requestedSchema"]["properties"]["extra"] = json!({"type":"string"});
+    assert!(!interactive(&request, &sid));
+    let permission =
+        json!({"method":"session/request_permission","params":{"options":[{"optionId":"yes"}]}});
+    assert!(reply_result(&permission, &reply).is_err());
 }
 
 fn apply_update(chat: &mut Value, u: &Value) {
@@ -640,8 +726,8 @@ fn run(app: &Shared, key: &str, mut conn: Connection, project: Value, chat: Valu
                     json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":sid}}),
                 )?,
                 "reply" => {
-                    conn.write(json!({"jsonrpc":"2.0","id":q["request"],"result":{"outcome":{"outcome":"selected","optionId":q["option"]}}}))?;
-                    // A resumed permission has no outstanding local prompt response.
+                    conn.write(json!({"jsonrpc":"2.0","id":q["request"],"result":q["result"]}))?;
+                    // A resumed request has no outstanding local prompt response.
                     if !calls.values().any(|v| v["op"] == "send") {
                         let mut next = None;
                         change(app, key, |c| {
@@ -679,10 +765,10 @@ fn run(app: &Shared, key: &str, mut conn: Connection, project: Value, chat: Valu
                     }
                 })?;
             }
-            Event::Server(v)
-                if v["method"] == "session/request_permission"
-                    && v["params"]["sessionId"] == sid =>
-            {
+            Event::Server(mut v) if interactive(&v, &sid) => {
+                if v["method"] == "elicitation/create" {
+                    v["questionId"] = json!(id());
+                }
                 change(app, key, |c| {
                     c["pending"].as_array_mut().unwrap().push(v);
                     c["state"] = json!("attention");
@@ -929,13 +1015,10 @@ pub fn request(app: &Shared, q: &Value, desktop: bool) -> Result<Value> {
                         let pending = c["pending"].as_array_mut().unwrap();
                         let index = pending
                             .iter()
-                            .position(|p| {
-                                p["id"] == q["request"]
-                                    && p["params"]["options"].as_array().is_some_and(|a| {
-                                        a.iter().any(|o| o["optionId"] == q["option"])
-                                    })
-                            })
+                            .position(|p| p["id"] == q["request"])
                             .context("Request expired")?;
+                        let result = reply_result(&pending[index], q)?;
+                        next = Some(json!({"op":"reply","request":q["request"],"result":result}));
                         pending.remove(index);
                         if pending.is_empty() {
                             c["state"] = json!("working")
@@ -954,7 +1037,7 @@ pub fn request(app: &Shared, q: &Value, desktop: bool) -> Result<Value> {
                     "cancel" => c["queuePaused"] = json!(has_queue(c)),
                     _ => bail!("Unknown operation"),
                 }
-                next = Some(q.clone());
+                next.get_or_insert_with(|| q.clone());
             }
         }
         Ok(c.clone())

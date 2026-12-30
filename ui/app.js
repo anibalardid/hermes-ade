@@ -34,6 +34,7 @@ import { applyTheme, setupThemes, themePicker } from './themes.js'
 import { deviceFields, setupDevices, updateDevices } from './devices.js'
 import { git, showDiff } from './git.js'
 import { composer } from './composer.js'
+import { discardSettledAnswers, isQuestion, showQuestion } from './clarify.js'
 import { dictation } from './dictation.js'
 import { usageBar, showUsage } from './usage.js'
 import { bindActivity, recoverActivity, turnActivity, waitingDetails } from './activity.js'
@@ -229,6 +230,7 @@ async function sync(force = false) {
     if (!replace) data.revision = state.revision
     const devicesChanged = JSON.stringify(state?.devices) !== JSON.stringify(data.devices)
     state = data
+    discardSettledAnswers(state.chats)
     const prefs = $('form.settings', modal) || $('form', modal)?.parentForm
     if (devicesChanged && modal.open && prefs?.loadNetwork) {
       updateDevices(prefs, state, () => sync(true))
@@ -1378,7 +1380,7 @@ function commandMode() {
   const enabled = current()?.draft?.startsWith('!')
   $('#commandMode').hidden = !enabled
   const queue = $('#controls [data-act=enqueue]')
-  if (queue) queue.hidden = !!enabled
+  if (queue) queue.hidden = !!enabled || chat().pending.some(isQuestion)
   const button = $('#controls [data-act=send]')
   if (button) {
     button.title = enabled ? L('Run command', 'Ejecutar comando') : L('Send', 'Enviar')
@@ -1393,6 +1395,7 @@ function showChat() {
   view.innerHTML = `<div class="scroll transcript"></div>
   <div id="progress" role="status" aria-live="polite"></div>
   <div class="compose"><section id="requests"></section><section id="queue" aria-live="polite"></section>
+  <section id="clarify"></section>
   <small id="commandMode" hidden>${icon('terminal')}${L('Run command', 'Ejecutar comando')} · ${esc(machine(project()))} · ${esc(project().root)}</small>
   <div class="prompt-editor" data-placeholder="${L('Message', 'Mensaje para')} ${esc(agentName(c))}…"></div>
  <footer id="controls">
@@ -1479,7 +1482,7 @@ function showChat() {
     }
   }
   messages()
-  if (!small.matches) promptEditor.last().focus()
+  if (!small.matches && !c.pending.some(isQuestion)) promptEditor.last().focus()
 }
 async function send(enqueue = false) {
   if (layout.removedWorktrees?.includes(layout.project)) return
@@ -1488,7 +1491,7 @@ async function send(enqueue = false) {
   const t = current(),
     c = chat(),
     text = t.draft
-  if (!text?.trim() || sending.has(c.id)) return
+  if (!text?.trim() || sending.has(c.id) || c.pending.some(isQuestion)) return
   const direct = text.startsWith('!')
   const command = direct ? text.slice(1).trimStart() : ''
   if (direct && !command) return notice(L('Enter a command after !', 'Escribe un comando después de !'))
@@ -1564,6 +1567,7 @@ function progress(c) {
   if (sending.has(c.id) && current().draft?.startsWith('!'))
     return L('Running command…', 'Ejecutando comando…')
   if (sending.has(c.id)) return L('Sending…', 'Enviando…')
+  if (c.pending.some(isQuestion)) return L('Waiting for an answer', 'Esperando respuesta')
   if (c.pending.length) return L('Waiting for approval', 'Esperando aprobación')
   if (c.state !== 'working') return ''
   if (!c.connected) return L('Connecting to Hermes…', 'Conectando con Hermes…')
@@ -1738,7 +1742,8 @@ function messages() {
   if (outbox._html !== queueHTML) outbox.innerHTML = outbox._html = queueHTML
   const line = $('#progress'),
     phase = progress(c)
-  line.hidden = !phase
+  const asking = c.pending.some(isQuestion)
+  line.hidden = !phase || asking
   if (
     c.connected &&
     c.state === 'working' &&
@@ -1757,11 +1762,14 @@ function messages() {
     (sendErrors.has(c.id) ? `<p role="alert">${esc(sendErrors.get(c.id))}</p>` : '') +
     (c.error ? `<p>${esc(c.error)}</p>` : '') +
     c.pending
-      .map(
-        (r, i) =>
-          `<div><strong>${esc(r.params.toolCall.title)}</strong><pre>${esc(JSON.stringify(r.params.toolCall.rawInput || r.params.toolCall.content || '', null, 2))}</pre>${r.params.options.map((o, j) => btn('reply', o.name, '', `${i}:${j}`)).join('')}</div>`,
+      .map((r, i) =>
+        isQuestion(r)
+          ? ''
+          : `<div><strong>${esc(r.params.toolCall.title)}</strong><pre>${esc(JSON.stringify(r.params.toolCall.rawInput || r.params.toolCall.content || '', null, 2))}</pre>${r.params.options.map((o, j) => btn('reply', o.name, '', `${i}:${j}`)).join('')}</div>`,
       )
       .join('')
+  if (microphone?.active && asking) microphone.cancel()
+  showQuestion($('#clarify'), c, (answer) => api('reply', answer).then(() => sync(true)))
   const modelName = esc(model || L('Profile model', 'Modelo del perfil'))
   const permission = `${commands().permissions[1]}: ${permissionLabel(c)}`
   const settingsHTML = `<button data-act="model" title="${modelName}" aria-label="${modelName}">${icon('bot')}<span class="clip">${modelName}</span>${icon('chevron-down')}</button>
@@ -1780,7 +1788,7 @@ function messages() {
   usageBar(
     $('#usage'),
     c,
-    `${dot(c)}${esc(status()[c.state])} · ${esc(c.profile)}${pendingChange ? L(' · Change pending', ' · Cambio pendiente') : ''}`,
+    `${dot(c)}${esc(asking ? phase : status()[c.state])} · ${esc(agentName(c))}${pendingChange ? L(' · Change pending', ' · Cambio pendiente') : ''}`,
   )
 }
 async function toolReport(turn) {
@@ -3041,7 +3049,7 @@ function dispatch(action, value) {
     case 'openChat':
       return openChat(value)
     case 'focus':
-      return $('#prompt')?.focus()
+      return $('#clarify :is(textarea,input):not([hidden] *), #prompt')?.focus()
     case 'model':
       return modelPicker()
     case 'quotas':

@@ -2131,6 +2131,51 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
       assert.equal((await userTexts()).at(-1), 'Queue two')
     },
   )
+  await t.test(
+    'Hermes questions require confirmation and keep replies separate from drafts and approvals',
+    async () => {
+      const id = (await api('state')).layout.spaces[p.id].tabs[0].chat
+      const panel = page.locator('#clarify')
+      const confirm = panel.getByRole('button', { name: 'Confirm' })
+      const custom = panel.locator('textarea')
+      await page.fill('#prompt', 'Keep this draft')
+      await api('send', { id, text: 'Ask about export' })
+      await panel.getByText('Export format?').waitFor()
+      assert.ok(await confirm.isDisabled())
+      assert.equal(await page.locator('[data-act=reply]').count(), 0)
+      const [question] = (await api('state')).chats[id].pending
+      const request = { id, request: question.id, questionId: question.questionId }
+      await assert.rejects(api('reply', { ...request, option: 'yes' }), /Invalid answer/)
+      await assert.rejects(api('reply', { ...request, answer: 'PDF', questionId: 'expired' }), /expired/)
+      await panel.getByLabel('PDF').check()
+      assert.ok(await confirm.isEnabled())
+      await snap('clarify')
+      await confirm.click()
+      await panel.getByText('Include which files?').waitFor()
+      await assert.rejects(api('reply', { ...request, answer: 'PDF' }), /expired/)
+      await panel.getByLabel('PDF').check()
+      await panel.getByLabel('JSON').check()
+      await confirm.click()
+      await panel.getByText('Alternative format?').waitFor()
+      await panel.getByText('Other…').click()
+      assert.ok(await custom.evaluate((el) => el === document.activeElement))
+      await custom.fill('  ')
+      assert.ok(await confirm.isDisabled())
+      await custom.fill('HTML with links')
+      await panel.getByText('Back to options').click()
+      await panel.getByText('Other…').click()
+      assert.equal(await custom.inputValue(), 'HTML with links')
+      await confirm.click()
+      await panel.getByText('Any notes?').waitFor()
+      await custom.fill('For the team')
+      await confirm.click()
+      await panel.getByText('Anything else?').waitFor()
+      await panel.getByText('Skip').click()
+      await page.getByText('Export confirmed', { exact: true }).waitFor()
+      assert.equal(await page.locator('#prompt').inputValue(), 'Keep this draft')
+      await page.fill('#prompt', '')
+    },
+  )
   await t.test('SSH command transport with a local stand-in and exact session ownership', async () => {
     const remote = await api('add', {
       host: 'test@fixture',

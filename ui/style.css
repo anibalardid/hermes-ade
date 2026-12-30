@@ -2553,6 +2553,78 @@ button.primary[aria-busy='true']::before {
   border: 1px solid var(--border);
   margin: 4px;
 }
+.compose:has(#clarify:not(:empty)) > :is(.prompt-editor, #commandMode, #controls) {
+  display: none;
+}
+#clarify:not(:empty) {
+  padding: 6px;
+  overflow-wrap: anywhere;
+}
+#clarify strong {
+  display: block;
+  font-size: 15px;
+  margin-bottom: 10px;
+  white-space: pre-wrap;
+}
+#clarify label,
+#clarify .other {
+  display: flex;
+  align-items: center;
+  justify-content: start;
+  width: 100%;
+  min-height: max(38px, var(--control-size));
+  gap: 10px;
+  padding: 8px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--fg);
+  white-space: pre-wrap;
+  cursor: pointer;
+}
+#clarify label:hover {
+  background: var(--hover);
+}
+#clarify input {
+  appearance: auto;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--amber);
+}
+#clarify .other::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--dim);
+  border-radius: 50%;
+}
+#clarify label:has(:checked),
+#clarify .other,
+#clarify small {
+  color: var(--amber);
+}
+#clarify small {
+  margin-left: auto;
+  font-size: 12px;
+  flex: none;
+}
+#clarify textarea {
+  display: block;
+  resize: vertical;
+  font-size: 16px;
+  line-height: 1.5;
+}
+#clarify footer {
+  margin-top: 10px;
+  display: flex;
+  justify-content: space-between;
+}
+#clarify footer button,
+#clarify .back {
+  min-height: var(--control-size);
+}
 #usage {
   container-type: inline-size;
   width: min(800px, calc(100% - 32px));

@@ -27,6 +27,10 @@ On desktop, offer removal only for linked checkouts in that menu. Confirm the ho
 
 Show sending, waiting, thinking, tool activity, approval and streaming feedback above the composer. Use ACP events for the current phase without storing private reasoning. Label the conversation’s permission mode in the composer, with a distinct unconfirmed state until Hermes acknowledges it.
 
+Open a chat at the end of its rendered transcript. Preserve the reader’s position when new output arrives while they are reading earlier turns.
+
+Handle Hermes `elicitation/create` questions separately from permissions and Markdown. Show the question, single or multiple choices, and **Other…** last. Keep the question visible while editing a custom answer. Require **Confirm** to submit a nonempty answer, or **Skip** to decline. Scope replies to the pending request and preserve the regular message draft and queue.
+
 Group activity under the initiating user message. Count each tool call once per turn and coalesce streamed thought fragments into phases. Expand the summary to inspect tool status and available details. If a reply has no activity events, label the data as unavailable. Keep a stable, copyable `ade:` conversation ID across tab closures and expose the Hermes ID separately. Support exact read-only lookup from the same local workspace and search by ID in History and Agent Activity.
 
 Give ACP events priority. Recover missing activity on the project host from the profile's Hermes history or configured proxy after completion and on reopening the chat. Match an unambiguous prompt and timestamp, then check the answer or completion time. Follow resets only within the same session key. Start collapsed (+), with counts based on deduplicated tool results and thinking markers. Expand (−) to show the source, commands, filtered inputs and outputs, grouped reads and searches, and available exit codes and durations. Fetch history details on demand for the selected turn. Keep them in the open view only. Never forward private reasoning or proxy credentials to the WebView. A missing or unreachable proxy must not block the chat.

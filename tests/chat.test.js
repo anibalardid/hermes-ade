@@ -87,3 +87,59 @@ test('returning to a chat shows the last line after the composer fits its draft'
   await list.getByText('More output', { exact: false }).waitFor()
   assert.equal(await list.evaluate((el) => el.scrollTop), 200)
 })
+
+test('Spanish custom answers survive tab switches, and disappear when resolved elsewhere', async (t) => {
+  const { data, page, open } = await workspace(t)
+  data.layout.lang = 'es'
+  const chat = data.chats.a
+  chat.title = 'Exportar historial'
+  chat.state = 'attention'
+  chat.connected = true
+  chat.messages = [
+    { role: 'user', content: 'Prepara el historial del proyecto para compartirlo con el equipo.', time: 1 },
+    {
+      role: 'assistant',
+      content: 'Encontré 12 conversaciones. Puedo agruparlas por fecha e incluir los enlaces a los archivos.',
+      time: 2,
+    },
+  ]
+  chat.pending = [
+    {
+      id: 20,
+      questionId: 'q',
+      method: 'elicitation/create',
+      params: {
+        message: '¿En qué formato quieres exportar el historial?',
+        requestedSchema: {
+          properties: { answer: { type: 'string', enum: ['Markdown (Recommended)', 'PDF', 'JSON'] } },
+        },
+      },
+    },
+  ]
+  await open()
+  const panel = page.locator('#clarify')
+  await panel.getByText('Recomendado').click()
+  for (const width of [1440, 768, 390]) {
+    await page.setViewportSize({ width, height: 840 })
+    assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    if (process.env.ADE_SCREENSHOTS)
+      await page.screenshot({ path: `${process.env.ADE_SCREENSHOTS}/question-${width}.png` })
+  }
+  await panel.getByText('Otra…').click()
+  const text = panel.locator('textarea')
+  await text.fill('HTML con enlaces')
+  await text.press('Enter')
+  assert.equal(await text.inputValue(), 'HTML con enlaces\n')
+  if (process.env.ADE_SCREENSHOTS)
+    await page.screenshot({ path: `${process.env.ADE_SCREENSHOTS}/custom.png` })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  for (const id of ['b', 'a']) await page.locator(`[data-tab="${id}"] .grow`).click()
+  assert.equal(await text.inputValue(), 'HTML con enlaces\n')
+  await panel.getByText('Volver a las opciones').click()
+  assert.ok(await panel.getByLabel(/Markdown/).isChecked())
+  chat.pending = []
+  chat.state = 'completed'
+  data.seq++
+  await page.locator('#prompt').waitFor()
+  assert.equal(await page.locator('#prompt').inputValue(), 'Pending line\n'.repeat(9))
+})
