@@ -50,6 +50,14 @@ class ProxyActivityTest(unittest.TestCase):
                     patch.object(activity, "proxy_get", return_value={"session": dict(remote, id="other")}):
                 self.assertEqual(activity.usage(q, home)["session"]["model"], "local")
 
+    def test_public_update_skips_private_channels(self):
+        rows = [dict(role="assistant", content="Checking files", reasoning="private"),
+                dict(role="assistant", content="<think>private"),
+                dict(role="assistant", content="private", display_kind="reasoning"),
+                dict(role="tool", content="private")]
+        self.assertEqual(activity.public_update(rows, ""), "Checking files")
+        self.assertEqual(activity.public_update(rows[1:], ""), "")
+
     def test_live_summary_requires_the_latest_unique_prompt_and_omits_tool_data(self):
         prompt = dict(role="user", content="check", time=100000)
         start = dict(role="user", content="check", timestamp=100)
@@ -105,6 +113,7 @@ class ProxyActivityTest(unittest.TestCase):
             context = '\n\n[Hermes ADE] Project directory on the project host: "/repo".'
             with sqlite3.connect(profile / "state.db") as db:
                 db.execute("UPDATE messages SET content=content || ? WHERE role='user'", (context,))
+            db.close()
             self.assertEqual(activity.activity(dict(chat, context=context), home)[0], summary)
             self.assertEqual(activity.activity(dict(chat, context=context + "other"), home), {})
 

@@ -262,6 +262,15 @@ async function sync(force = false) {
     fetching = false
   }
 }
+function elapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`
+}
+function tickTurn() {
+  const timer = $('.turn-card.working .turn-timer')
+  if (!timer) return
+  timer.textContent = elapsed(Date.now() - Number(timer.dataset.since))
+}
 async function boot() {
   try {
     await sync(true)
@@ -278,6 +287,7 @@ async function boot() {
   }
   const refresh = setInterval(async () => {
     $('#progress')?.tick?.()
+    tickTurn()
     try {
       await sync()
       document.body.classList.remove('offline')
@@ -750,6 +760,7 @@ function revealActiveTab() {
 new ResizeObserver(revealActiveTab).observe($('#tabs'))
 let closeBrowser
 function render(keepTree = false) {
+  stopReading()
   microphone?.cancel()
   microphone = null
   if (modal.open && $('.context-menu', modal)) modal.close()
@@ -1339,7 +1350,7 @@ function newChat(p = project(), worktreeOnly = false) {
     }
   }
 }
-const sending = new Set()
+const sending = new Map()
 const sendErrors = new Map()
 const reconnecting = new Map()
 // Only restore an existing session when its chat is on screen. The service
@@ -1525,7 +1536,7 @@ async function send(enqueue = false) {
     )
     return
   }
-  sending.add(c.id)
+  sending.set(c.id, direct || enqueue ? null : { index: c.messages.length, time: Date.now() })
   sendErrors.delete(c.id)
   messages()
   icons()
@@ -1588,9 +1599,86 @@ function permissionLabel(c) {
   if (!c.connected || c.yolo == null) return L('Unconfirmed', 'Sin confirmar')
   return c.yolo ? 'YOLO' : L('Profile', 'Perfil')
 }
+let reading
+function stopReading() {
+  if (!reading) return
+  reading.audio.pause()
+  reading = null
+}
+async function readReply(index) {
+  const c = chat()
+  const previous = reading
+  if (previous?.index === index && previous.blocked) {
+    previous.blocked = false
+    previous.play()
+    messages()
+    icons()
+    return
+  }
+  stopReading()
+  if (previous?.index === index) {
+    messages()
+    icons()
+    return
+  }
+  const current = (reading = { index, audio: new Audio(), loading: true })
+  const redraw = () => {
+    messages()
+    icons()
+  }
+  const finish = (error) => {
+    if (reading !== current) return
+    stopReading()
+    redraw()
+    if (error) notice(error)
+  }
+  const failure = L(
+    'Could not play this reply. Check the profile’s voice settings and credentials.',
+    'No se pudo reproducir la respuesta. Revisa la voz y las credenciales del perfil.',
+  )
+  redraw()
+  try {
+    const { clips, error } = await api('speak', { id: c.id, index, time: c.messages[index].time })
+    if (reading !== current) return
+    if (error === 'length')
+      return finish(L('This reply exceeds 32,000 characters.', 'La respuesta supera los 32 000 caracteres.'))
+    if (!clips?.length) return finish(failure)
+    current.loading = false
+    redraw()
+    current.play = () =>
+      current.audio.play().catch((error) => {
+        if (reading !== current) return
+        if (error.name !== 'NotAllowedError') return finish(failure)
+        current.blocked = true
+        redraw()
+      })
+    const next = () => {
+      if (reading !== current) return
+      if (!clips.length) return finish()
+      current.audio.src = clips.shift()
+      current.play()
+    }
+    current.audio.onended = next
+    current.audio.onerror = () => finish(failure)
+    next()
+  } catch {
+    finish(failure)
+  }
+}
 function transcript(c, remoteTurns, fileNames) {
   const html = []
   const model = c.options?.find((o) => o.id === 'model')?.currentValue || c.models?.currentModelId
+  const chip = model ? `<span class="turn-chip">${esc(model)}</span>` : ''
+  function turnCard(start, time, working, body, status = '', controls = '') {
+    const phase = working
+      ? `<span class="turn-state turn-phase" role="status">${esc(progress(c))}</span><b class="turn-timer" role="timer" data-since="${esc(time)}"></b>`
+      : `<span class="turn-state">${status}</span>`
+    html.push(`<section class="turn-card${working ? ' working' : ''}" data-index="turn-${start}">
+      <header class="turn-head"><span class="turn-dot"></span><b>${esc(agentName(c))}</b>${chip}<small>${format(time)}</small>${phase}${controls}</header>
+      ${body}
+    </section>`)
+  }
+  const ghost = '<div class="turn-ghost" aria-hidden="true"></div>'
   const runs = commandRuns.get(c.id) || []
   function showCommands(index) {
     for (const run of runs) {
@@ -1629,6 +1717,15 @@ function transcript(c, remoteTurns, fileNames) {
       end++
     }
     const remote = remoteTurns?.[start]
+    if (
+      remote?.live &&
+      remote.time === c.messages[start].time &&
+      remote.update &&
+      c.state === 'working' &&
+      end === c.messages.length &&
+      !reply.length
+    )
+      reply.push(`<div class="agent-update">${esc(remote.update)}</div>`)
     let work = ''
     if (events.length) work = turnActivity(events, start)
     else if (remote?.events.length && remote.time === c.messages[start].time)
@@ -1647,21 +1744,49 @@ function transcript(c, remoteTurns, fileNames) {
     else if (reply.length && (end < c.messages.length || c.state === 'completed' || c.state === 'idle'))
       work = `<div class="unreported">${L('Hermes sent no activity details for this reply.', 'Hermes no envió detalles de actividad para esta respuesta.')}
         ${c.connected && state.toolReport && c.messages[start].role === 'user' ? btn('toolReport', L('Check tools', 'Consultar herramientas'), '', start) : ''}</div>`
-    if (work || reply.length) {
-      const last = end === c.messages.length
+    const last = end === c.messages.length
+    const working = last && c.state === 'working' && c.connected
+    if (working || work || reply.length) {
       const turnState = last ? status()[c.state] : c.state === 'working' ? '' : status().completed
-      const chip = model ? `<span class="turn-chip">${esc(model)}</span>` : ''
-      const time = format(c.messages[replied < 0 ? start : replied].time)
+      const time = c.messages[working || replied < 0 ? start : replied].time
       const copy =
         replied < 0 ? '' : only('copyMessage', L('Copy Markdown', 'Copiar Markdown'), 'copy', replied)
-      html.push(`<section class="turn-card" data-index="turn-${start}">
-        <header class="turn-head"><span class="turn-dot"></span><b>${esc(c.profile)}</b>${chip}<small>${time}</small><span class="turn-state">${esc(turnState)}</span>${copy}</header>
-        ${work}${reply.length ? `<div class="turn-content">${reply.join('')}</div>` : ''}
-      </section>`)
+      const playing = reading?.index === replied
+      const blocked = playing && reading.blocked
+      const playLabel = L('Play audio', 'Reproducir audio')
+      const speaker =
+        c.messages[replied]?.role === 'assistant' && !(last && c.state === 'working')
+          ? only(
+              'speak',
+              blocked
+                ? playLabel
+                : playing
+                  ? L('Stop reading', 'Detener lectura')
+                  : L('Read aloud with the Hermes voice provider', 'Leer con el proveedor de voz de Hermes'),
+              playing && !blocked ? 'square' : 'volume-2',
+              replied,
+            )
+          : ''
+      const idle = blocked
+        ? playLabel
+        : playing && reading.loading
+          ? L('Preparing audio…', 'Preparando audio…')
+          : esc(turnState)
+      const content = reply.length
+        ? `<div class="turn-content">${reply.join('')}</div>`
+        : working
+          ? ghost
+          : ''
+      turnCard(start, time, working, work + content, idle, speaker + copy)
     }
     showCommands(end)
     start = end
   }
+  // Show the same card while the send is in flight, without adding a message
+  // to history. A state poll may receive the real turn before the POST returns.
+  const pending = sending.get(c.id)
+  if (pending?.index === c.messages.length && c.state !== 'working')
+    turnCard(pending.index, pending.time, true, ghost)
   return html.join('')
 }
 function messages() {
@@ -1701,11 +1826,13 @@ function messages() {
       .catch(() => {}) // Explicit paths and links still work while the host is offline.
   }
   const html = transcript(c, list.remoteTurns, list.fileNames)
-  if (list.dataset.stamp !== `${c.id}:${c.updated}:${html.length}` || list._html !== html) {
+  const stamp = `${c.id}:${c.updated}:${html.length}:${agentName(c)}`
+  if (list.dataset.stamp !== stamp || list._html !== html) {
     list.innerHTML =
       html || `<article>${icon('bot')}<h2>${esc(agentName(c))}</h2><p>${esc(project().root)}</p></article>`
     list._html = html
-    list.dataset.stamp = `${c.id}:${c.updated}:${html.length}`
+    tickTurn()
+    list.dataset.stamp = stamp
     for (const d of $$('details', list)) d.open = expanded.includes(d.dataset.index)
     list.dataset.loaded = '1'
   }
@@ -2860,6 +2987,7 @@ function chooser(palette = false) {
   }
 }
 function dispatch(action, value) {
+  if (action === 'speak') return readReply(Number(value))
   if (
     [
       'discover',

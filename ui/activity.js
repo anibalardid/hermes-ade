@@ -36,6 +36,19 @@ function counts(events, interactive = false) {
     .join(', ')
 }
 
+function activityName(name) {
+  const names = new Map([
+    ['process_manage', L('Process management', 'Gestión de procesos')],
+    ['terminal', L('Terminal command', 'Comando de terminal')],
+    ['read_file', L('File read', 'Lectura de archivo')],
+    ['write_file', L('File write', 'Escritura de archivo')],
+    ['search_files', L('File search', 'Búsqueda en archivos')],
+    ['web_search', L('Web search', 'Búsqueda web')],
+    ['delegate_task', L('Delegated task', 'Tarea delegada')],
+  ])
+  return names.get(name) || name
+}
+
 // Keep this disclosure mounted across state polls. It belongs to one prompt,
 // and its optional history lookup must never block sending or stopping.
 export function waitingDetails(line, chat, phase, context, list, refresh) {
@@ -48,6 +61,7 @@ export function waitingDetails(line, chat, phase, context, list, refresh) {
   </details>`
   const details = line.firstElementChild
   const timer = details.querySelector('time')
+  const status = details.querySelector('summary span')
   const activity = details.querySelector('.live-activity')
   const empty = L(
     'No activity reported yet. Some agents only report when they finish.',
@@ -55,10 +69,22 @@ export function waitingDetails(line, chat, phase, context, list, refresh) {
   )
   activity.textContent = empty
   let nextCheck = sent + 1000
+  let latest = list.remoteTurns?.[turn]?.time === sent ? list.remoteTurns[turn] : null
+  function showProgress() {
+    const last = latest?.events.findLast((e) => e.title)
+    const since = Math.max(0, Math.floor((Date.now() - (last?.time || sent)) / 1000))
+    const age = since < 60 ? `${since} s` : `${Math.floor(since / 60)} min ${since % 60} s`
+    if (last) {
+      status.textContent = `${L('Last activity', 'Última actividad')}: ${activityName(last.title)} · ${last.time ? L(`${age} ago`, `hace ${age}`) + ' · ' : ''}Total`
+    } else if (latest?.update) status.textContent = L('Progress received · Total', 'Avance recibido · Total')
+    else if (since >= 30)
+      status.textContent = L('No public updates yet · Total', 'Aún sin novedades públicas · Total')
+  }
   line.tick = async () => {
     if (document.hidden || !details.isConnected) return
     const seconds = Math.max(0, Math.floor((Date.now() - sent) / 1000))
     timer.textContent = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`
+    showProgress()
     if (!refresh || Date.now() < nextCheck) return
     nextCheck = Infinity
     try {
@@ -67,11 +93,18 @@ export function waitingDetails(line, chat, phase, context, list, refresh) {
         await api('proxyActivity', { id: chat.id, turn, liveTime: expanded ? sent : undefined })
       )[turn]
       if (!details.isConnected || (result && result.time !== sent)) return
-      if (!result?.events.length) return
+      if (!result?.events.length && !result?.update) return
       activity.textContent = ''
       list.remoteTurns ??= {}
       const previous = list.remoteTurns[turn]
-      if (previous?.time === sent && previous.events.length >= result.events.length) return
+      if (
+        previous?.time === sent &&
+        (previous.events.length > result.events.length ||
+          (previous.events.length === result.events.length && previous.update === result.update))
+      )
+        return
+      latest = result
+      showProgress()
       list.remoteTurns[turn] = { ...result, live: true, expanded }
       refresh()
     } catch {
@@ -179,12 +212,12 @@ export function turnActivity(events, start, source, live = false) {
     source === 'history'
       ? L('Hermes history', 'Historial de Hermes')
       : L('Remote history', 'Historial remoto')
-  const last = live && events.findLast((event) => event.title)
+  const recent = live ? events.filter((e) => e.title).slice(-3) : []
   return `<details class="turn" data-index="turn-${start}" ${lazy ? `data-remote="${start}"` : ''}>
     <summary title="${L('Toggle all activity', 'Mostrar u ocultar toda la actividad')}"><b>${L('Work', 'Trabajo')}</b> · ${counts(events, true)}${failures}</summary>
     ${source ? `<div class="turn-source">${history}</div>` : ''}
     <div class="turn-body">${lazy ? L('Loading activity…', 'Cargando actividad…') : steps(events)}</div>
-  </details>${last ? `<div class="last-tool">${L('Last tool: ', 'Última herramienta: ')}${esc(last.title)}</div>` : ''}`
+  </details>${recent.length ? `<div class="last-tool">${L('Recent activity: ', 'Actividad reciente: ')}${recent.map((e) => esc(e.title)).join(' → ')}</div>` : ''}`
 }
 
 // A desktop turn can be re-rendered while expanded. Keep its request in

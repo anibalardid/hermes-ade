@@ -2169,6 +2169,10 @@ summary {
   color: var(--amber);
   text-decoration-color: currentColor;
 }
+.agent-update {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .last-tool {
   color: var(--dim);
   margin: -12px 0 16px 19px;
@@ -2234,8 +2238,87 @@ summary {
   margin-bottom: 24px;
   overflow: hidden;
 }
+.turn-card.working {
+  position: relative;
+}
+.turn-card.working::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--line);
+}
+.turn-card.working::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--amber), transparent);
+  animation: turn-sweep 1.8s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+}
+@keyframes turn-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(320%);
+  }
+}
+.turn-card.working .turn-dot {
+  animation: turn-breathe 1.6s ease-in-out infinite;
+}
+@keyframes turn-breathe {
+  0%,
+  100% {
+    transform: scale(0.7);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.turn-timer {
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+  font-weight: 400;
+}
+.turn-ghost {
+  position: relative;
+  overflow: hidden;
+  height: 22px;
+  margin: 8px 14px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 5px;
+}
+.turn-ghost::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, var(--hover), transparent);
+  animation: turn-shine 1.6s linear infinite;
+}
+@keyframes turn-shine {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(240%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn-card.working::after,
+  .turn-card.working .turn-dot,
+  .turn-ghost::after {
+    animation: none;
+  }
+}
 .turn-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
@@ -2256,6 +2339,8 @@ summary {
   flex: none;
 }
 .turn-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: 11px;
   text-transform: uppercase;
@@ -2327,6 +2412,10 @@ summary {
 #progress details {
   min-width: 0;
   color: var(--fg);
+}
+/* The wait state lives on the turn card; the footer line stays mounted and ticking. */
+body:has(.turn-card.working) #progress {
+  display: none;
 }
 #progress summary {
   cursor: pointer;

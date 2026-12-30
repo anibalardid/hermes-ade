@@ -1167,6 +1167,10 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     await page.press('#prompt', 'Enter')
     await until(() => held)
     assert.equal(await page.locator('#progress').textContent(), 'Sending…')
+    const working = page.locator('.transcript .turn-card.working')
+    assert.equal(await working.locator('.turn-phase').innerText(), 'Sending…')
+    assert.ok(await working.locator('.turn-ghost').isVisible())
+    assert.ok(await page.locator('#progress').isHidden())
     assert.ok(await page.locator('[data-act=send]').isDisabled())
     let liveRequest
     const liveEvents = [
@@ -1193,16 +1197,30 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     })
     await held.continue()
     const waiting = page.locator('#progress summary')
-    await waiting.waitFor()
+    // The wait state now lives on the turn card, so #progress stays mounted but
+    // hidden while a turn is working. Its content must still be there.
+    await waiting.waitFor({ state: 'attached' })
+    await page.locator('.project[data-state=working]').waitFor()
+    await page.locator('.rail[data-state=working]').waitFor()
     const sent = (await api('state')).chats[chatId].messages.at(-1).time
     const metadata = () => liveEvents.map(({ kind, title }) => ({ kind, title }))
     await page
       .locator('#progress [role=timer]')
       .filter({ hasText: /[1-9]\d* s/ })
-      .waitFor()
+      .waitFor({ state: 'attached' })
     await until(() => liveRequest)
+    assert.equal(await working.count(), 1)
+    assert.equal(await working.locator('.turn-phase').innerText(), 'Sent · Waiting for Hermes…')
+    assert.ok(await working.locator('.turn-ghost').isVisible())
+    assert.match(await working.locator('.turn-timer').innerText(), /[1-9]\d* s/)
+    assert.ok(await page.locator('#progress').isHidden())
+    await snap('turn-waiting')
     assert.equal(await page.locator('#progress details[open]').count(), 0)
-    await liveRequest.fulfill({ json: { 0: { time: sent, events: metadata() } } })
+    await liveRequest.fulfill({
+      json: { 0: { time: sent, events: metadata(), update: 'Checking files <em>' } },
+    })
+    await page.locator('.agent-update').getByText('Checking files <em>').waitFor()
+    assert.match(await waiting.textContent(), /Last activity/)
     const live = page.locator('.transcript .user + .turn-card .turn')
     await live.getByText('1 command').waitFor()
     assert.equal(lookups, 0)
@@ -1225,20 +1243,22 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     await live.locator('summary').click({ position: { x: 6, y: 12 } })
     await page.unroute(url)
     await writeFile(join(home, 'waiting'), '')
-    await page.getByText('Thinking…').waitFor()
+    await working.getByText('Thinking…').waitFor()
+    await snap('turn-thinking')
     assert.equal(await waiting.count(), 0)
     await page.locator('.tab.active .dot.idle').waitFor()
     await page.locator('.project[data-state=idle]').waitFor()
     assert.equal((await api('state')).chats[chatId].state, 'working')
     assert.ok(!JSON.stringify(await api('state')).includes('private test content'))
     await writeFile(join(home, 'thinking'), '')
-    await page.getByText('Using tool: Inspect files').waitFor()
+    await working.getByText('Using tool: Inspect files').waitFor()
     const summary = page.locator('.turn > summary')
     assert.equal(await summary.textContent(), 'Work · 1 read, 1 thought')
     await summary.click({ position: { x: 6, y: 12 } })
     await snap('working')
     await writeFile(join(home, 'tool'), '')
     await page.locator('[data-act=reply]').waitFor()
+    assert.equal(await working.count(), 0)
     await page.locator('.project[data-state=attention]').waitFor()
     await page.locator('.rail[data-state=attention]').waitFor()
     assert.equal(await page.locator('#progress').textContent(), 'Waiting for approval')
@@ -1296,6 +1316,41 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     }
     assert.ok(await page.locator('#progress').isHidden())
     assert.equal(await page.locator('.assistant strong').textContent(), 'Done')
+    let speech
+    await page.route(url, (route) => {
+      if (route.request().postDataJSON().op !== 'speak') return route.continue()
+      speech = route
+    })
+    await click('speak')
+    await until(() => speech)
+    assert.equal(speech.request().postDataJSON().id, chatId)
+    assert.equal(speech.request().postDataJSON().text, undefined)
+    await page.getByRole('button', { name: 'Stop reading' }).click()
+    await speech.fulfill({ json: { error: 'speech' } })
+    // WebKit may require a second gesture after synthesis. Reuse the same audio.
+    await page.evaluate(() => {
+      window.nativeAudio = window.Audio
+      window.played = []
+      window.Audio = class {
+        async play() {
+          window.played.push(this.src)
+          if (window.played.length === 1) throw new DOMException('Gesture required', 'NotAllowedError')
+          this.onended()
+        }
+        pause() {}
+      }
+    })
+    speech = null
+    await click('speak')
+    await until(() => speech)
+    await speech.fulfill({ json: { clips: ['first', 'second'] } })
+    await page.getByRole('button', { name: 'Play audio' }).click()
+    await page.getByRole('button', { name: /Read aloud with/ }).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.played), ['first', 'first', 'second'])
+    await page.evaluate(() => {
+      window.Audio = window.nativeAudio
+    })
+    await page.unroute(url)
     assert.equal(
       await summary.textContent(),
       'Work · 1 command, 1 edit, 1 read, 1 search, 1 thought, 1 tool · 1 failed',

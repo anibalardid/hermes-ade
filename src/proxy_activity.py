@@ -193,7 +193,7 @@ def events(rows, details=False):
         yield event
 
 
-def live_summary(prompt, rows, details=False):
+def live_rows(prompt, rows):
     # No reply to verify yet: only the latest unique prompt can match.
     # Polls get metadata; an explicit expansion uses the history filters.
     starts = [i for i, m in enumerate(rows) if m["role"] == "user"]
@@ -201,7 +201,26 @@ def live_summary(prompt, rows, details=False):
                and abs(rows[i]["timestamp"] * 1000 - prompt["time"]) <= 10000]
     if len(matches) != 1 or matches[0] != starts[-1]:
         return []
-    return list(events(rows[starts[-1] + 1:], details))
+    return rows[starts[-1] + 1:]
+
+
+def live_summary(prompt, rows, details=False):
+    return list(events(live_rows(prompt, rows), details))
+
+
+def public_update(rows, key):
+    # Only the public assistant channel. Never render reasoning, tool arguments
+    # or a partially closed reasoning tag as an interim message.
+    for row in reversed(rows):
+        text = row.get("content")
+        if (row.get("role") != "assistant" or row.get("display_kind") not in (None, "", "text")
+                or not isinstance(text, str) or not text.strip()
+                or re.search(r"<\s*/?\s*(?:think(?:ing)?|analysis|reasoning|scratchpad)\b", text, re.I)):
+            continue
+        if key:
+            text = text.replace(key, "[redacted]")
+        return display(text)[:3000]
+    return ""
 
 
 def match_turns(local, remote, turn=None):
@@ -235,7 +254,7 @@ def match_turns(local, remote, turn=None):
 
 
 def transcript(url, key, sid, deadline, details):
-    query = {"order": "latest", "inline_images": "false", "include_compacted": "true"}
+    query = {"order": "latest", "limit": 200, "inline_images": "false", "include_compacted": "true"}
     if not details:
         query["tool_preview_chars"] = 1
     rows = []
@@ -258,7 +277,7 @@ def transcript(url, key, sid, deadline, details):
             break
         rows[:0] = [m for m in page["data"] if m.get("session_id") == sid]
         cursor = page.get("pagination", {}).get("next_cursor")
-        if not cursor:
+        if not cursor or (not details and any(m["role"] == "user" for m in rows) and remaining < 5):
             break
         query["before_cursor"] = cursor
     return rows
@@ -284,8 +303,9 @@ def local_history(home, sid, details):
     db = sqlite3.connect((home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
         db.row_factory = sqlite3.Row
-        rows = db.execute("""
-            SELECT role, timestamp, tool_name, tool_call_id,
+        kind = "display_kind" if any(r[1] == "display_kind" for r in db.execute("PRAGMA table_info(messages)")) else "NULL"
+        rows = db.execute(f"""
+            SELECT role, timestamp, tool_name, tool_call_id, {kind} AS display_kind,
                 CASE WHEN role != 'tool' OR ? THEN content END AS content,
                 tool_calls,
                 (coalesce(reasoning, '') != '' OR coalesce(reasoning_content, '') != '') AS reasoning
@@ -437,7 +457,9 @@ def activity(chat, home=None):
                     row["content"] = row["content"].removesuffix(chat["context"])
         if live:
             prompt = chat["messages"][turn]
-            matches = {turn: {"time": prompt["time"], "events": live_summary(prompt, rows, details)}}
+            current = live_rows(prompt, rows)
+            matches = {turn: {"time": prompt["time"], "events": list(events(current, details)),
+                              "update": public_update(current, key)}}
         else:
             matches = match_turns(chat["messages"], rows, turn)
         for match in matches.values():
