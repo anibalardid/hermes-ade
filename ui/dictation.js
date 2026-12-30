@@ -47,6 +47,20 @@ export function dictation(editor, button, status) {
       button.setAttribute('aria-pressed', 'false')
       button.setAttribute('aria-label', label)
       button.title = label
+      if (error === 'dictation-disabled')
+        return notice(
+          L(
+            'Enable Dictation in System Settings → Keyboard → Dictation.',
+            'Activa el dictado en Ajustes del Sistema → Teclado → Dictado.',
+          ),
+        )
+      if (error === 'no-speech')
+        return notice(
+          L(
+            'No speech detected. Check the microphone input.',
+            'No se detectó voz. Revisa la entrada del micrófono.',
+          ),
+        )
       if (error)
         notice(
           error === 'not-allowed' || error === 'service-not-allowed'
