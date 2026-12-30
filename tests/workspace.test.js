@@ -1045,7 +1045,7 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     await until(() => liveRequest)
     assert.equal(await page.locator('#progress details[open]').count(), 0)
     await liveRequest.fulfill({ json: { 0: { time: sent, events: metadata() } } })
-    const live = page.locator('.transcript .user + .turn')
+    const live = page.locator('.transcript .user + .turn-card .turn')
     await live.getByText('1 command').waitFor()
     assert.equal(lookups, 0)
     await live.getByText('1 command').click()
@@ -1075,7 +1075,7 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     await writeFile(join(home, 'thinking'), '')
     await page.getByText('Using tool: Inspect files').waitFor()
     const summary = page.locator('.turn > summary')
-    assert.equal(await summary.textContent(), '1 read, 1 thought')
+    assert.equal(await summary.textContent(), 'Work · 1 read, 1 thought')
     await summary.click({ position: { x: 6, y: 12 } })
     await snap('working')
     await writeFile(join(home, 'tool'), '')
@@ -1097,7 +1097,7 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     assert.equal(await page.locator('.assistant strong').textContent(), 'Done')
     assert.equal(
       await summary.textContent(),
-      '1 command, 1 edit, 1 read, 1 search, 1 thought, 1 tool · 1 failed',
+      'Work · 1 command, 1 edit, 1 read, 1 search, 1 thought, 1 tool · 1 failed',
     )
     await page.locator('.turn .tool-title').filter({ hasText: 'web_search: fixture' }).waitFor()
     await page.getByText('$ pwd', { exact: true }).waitFor()
@@ -1352,7 +1352,7 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     await page.locator('.assistant strong').waitFor()
     const remote = page.locator('.turn[data-remote] > summary')
     await remote.waitFor()
-    assert.equal(await remote.textContent(), '3 commands, 1 edit, 1 read, 1 thought, 1 tool')
+    assert.equal(await remote.textContent(), 'Work · 3 commands, 1 edit, 1 read, 1 thought, 1 tool')
     const marker = () => remote.evaluate((el) => getComputedStyle(el, '::before').content)
     assert.match(await marker(), /\+/)
     assert.equal(detailRequests, 0)

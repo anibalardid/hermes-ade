@@ -18,6 +18,7 @@
   --hover: color-mix(in srgb, var(--fg) 7%, transparent);
   --selection: color-mix(in srgb, var(--amber) 14%, var(--rail));
   --field-height: 38px;
+  --radius-box: 10px;
   --mono: 'IBM Plex Mono', Menlo, monospace;
   font:
     14px/1.45 'Articulat CF',
@@ -1967,7 +1968,7 @@ summary {
   color: var(--dim);
   font-variant-numeric: tabular-nums;
 }
-.user:has(+ .turn, + .unreported) {
+.user:has(+ .turn, + .unreported, + .turn-card) {
   margin-bottom: 10px;
 }
 .turn > summary {
@@ -2044,6 +2045,77 @@ summary {
   color: var(--fg);
   background: none;
   padding: 0;
+}
+.turn-card {
+  background: var(--rail);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-box);
+  margin-bottom: 24px;
+  overflow: hidden;
+}
+.turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.turn-head small {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+}
+.turn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  flex: none;
+}
+.turn-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1px 5px;
+  color: var(--dim);
+}
+.turn-state {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 13px;
+}
+.turn-card .turn {
+  margin: 0;
+  border-top: 1px solid var(--line);
+  background: var(--code);
+  padding: 8px 14px;
+  border-radius: 0;
+}
+.turn-card .turn-body {
+  margin-left: 0;
+  padding-left: 10px;
+}
+.turn-card :is(.tool-step, .thought, .explored) {
+  border-top: 1px solid var(--line);
+  background: var(--code);
+  padding: 6px 0;
+}
+.turn-card .last-tool {
+  margin: 0;
+  padding: 6px 14px 10px;
+}
+.turn-content {
+  padding: 14px 16px;
+}
+.turn-content > .message {
+  margin-bottom: 0;
+}
+.turn-content > .message + .message {
+  margin-top: 18px;
 }
 .direct-command {
   margin-bottom: 20px;

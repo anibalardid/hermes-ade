@@ -181,7 +181,7 @@ export function turnActivity(events, start, source, live = false) {
       : L('Remote history', 'Historial remoto')
   const last = live && events.findLast((event) => event.title)
   return `<details class="turn" data-index="turn-${start}" ${lazy ? `data-remote="${start}"` : ''}>
-    <summary title="${L('Toggle all activity', 'Mostrar u ocultar toda la actividad')}">${counts(events, true)}${failures}</summary>
+    <summary title="${L('Toggle all activity', 'Mostrar u ocultar toda la actividad')}"><b>${L('Work', 'Trabajo')}</b> · ${counts(events, true)}${failures}</summary>
     ${source ? `<div class="turn-source">${history}</div>` : ''}
     <div class="turn-body">${lazy ? L('Loading activity…', 'Cargando actividad…') : steps(events)}</div>
   </details>${last ? `<div class="last-tool">${L('Last tool: ', 'Última herramienta: ')}${esc(last.title)}</div>` : ''}`

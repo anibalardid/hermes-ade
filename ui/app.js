@@ -1337,6 +1337,7 @@ function permissionLabel(c) {
 }
 function transcript(c, remoteTurns, fileNames) {
   const html = []
+  const model = c.options?.find((o) => o.id === 'model')?.currentValue || c.models?.currentModelId
   const runs = commandRuns.get(c.id) || []
   function showCommands(index) {
     for (const run of runs) {
@@ -1353,7 +1354,8 @@ function transcript(c, remoteTurns, fileNames) {
   for (let start = 0; start < c.messages.length;) {
     const events = [],
       reply = []
-    let end = start
+    let end = start,
+      replied = -1
     while (end < c.messages.length && (end === start || c.messages[end].role !== 'user')) {
       const m = c.messages[end]
       if (m.role === 'tool' || m.role === 'thought') events.push(m)
@@ -1361,36 +1363,49 @@ function transcript(c, remoteTurns, fileNames) {
         reply.push(`<img alt="${L('Attachment', 'Adjunto')}" src="${esc(m.content)}">`)
       else {
         const user = m.role === 'user'
-        const target = user ? html : reply
-        target.push(
-          `<section class="message ${esc(m.role)}"><header><b>${esc(user ? L('You', 'Tú') : c.profile)}</b><small>${format(m.time)}</small>${only('copyMessage', L('Copy Markdown', 'Copiar Markdown'), 'copy', end)}</header>${markdown(m.content, fileNames, project().root)}</section>`,
-        )
+        const body = markdown(m.content, fileNames, project().root)
+        if (user)
+          html.push(
+            `<section class="message user"><header><b>${esc(L('You', 'Tú'))}</b><small>${format(m.time)}</small>${only('copyMessage', L('Copy Markdown', 'Copiar Markdown'), 'copy', end)}</header>${body}</section>`,
+          )
+        else {
+          if (replied < 0) replied = end
+          reply.push(`<section class="message ${esc(m.role)}">${body}</section>`)
+        }
       }
       end++
     }
     const remote = remoteTurns?.[start]
-    if (events.length) html.push(turnActivity(events, start))
+    let work = ''
+    if (events.length) work = turnActivity(events, start)
     else if (remote?.events.length && remote.time === c.messages[start].time)
-      html.push(
-        turnActivity(
-          remote.events,
-          start,
-          remote.source || 'proxy',
-          remote.live && end === c.messages.length && c.phase === 'waiting',
-        ),
+      work = turnActivity(
+        remote.events,
+        start,
+        remote.source || 'proxy',
+        remote.live && end === c.messages.length && c.phase === 'waiting',
       )
     else if (
       reply.length &&
       c.messages[start].role === 'user' &&
       /^\/(new|clear|reset)$/.test(c.messages[start].content.trim())
     )
-      html.push(`<div class="turn">${L('Session reset command', 'Comando de reinicio de sesión')}</div>`)
+      work = `<div class="turn">${L('Session reset command', 'Comando de reinicio de sesión')}</div>`
     else if (reply.length && (end < c.messages.length || c.state === 'completed' || c.state === 'idle'))
-      html.push(
-        `<div class="unreported">${L('Hermes sent no activity details for this reply.', 'Hermes no envió detalles de actividad para esta respuesta.')}
-        ${c.connected && state.toolReport && c.messages[start].role === 'user' ? btn('toolReport', L('Check tools', 'Consultar herramientas'), '', start) : ''}</div>`,
-      )
-    html.push(reply.join(''))
+      work = `<div class="unreported">${L('Hermes sent no activity details for this reply.', 'Hermes no envió detalles de actividad para esta respuesta.')}
+        ${c.connected && state.toolReport && c.messages[start].role === 'user' ? btn('toolReport', L('Check tools', 'Consultar herramientas'), '', start) : ''}</div>`
+    if (work || reply.length) {
+      const last = end === c.messages.length
+      const turnState = last ? status()[c.state] : c.state === 'working' ? '' : status().completed
+      const chip = model ? `<span class="turn-chip">${esc(model)}</span>` : ''
+      const time = format(c.messages[replied < 0 ? start : replied].time)
+      const copy =
+        replied < 0 ? '' : only('copyMessage', L('Copy Markdown', 'Copiar Markdown'), 'copy', replied)
+      html.push(`<section class="turn-card" data-index="turn-${start}">
+        <header class="turn-head"><span class="turn-dot"></span><b>${esc(c.profile)}</b>${chip}<small>${time}</small><span class="turn-state">${esc(turnState)}</span>${copy}</header>
+        ${work}${reply.length ? `<div class="turn-content">${reply.join('')}</div>` : ''}
+      </section>`)
+    }
     showCommands(end)
     start = end
   }
