@@ -1008,13 +1008,11 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
       'rgb(241, 246, 251)',
     )
     await snap('terminal-light')
+    await page.locator('.pane.selected header [role=status]:empty').waitFor({ state: 'attached' })
     await page.locator('.pane.selected .xterm-helper-textarea').focus()
-    await api('input', { id, text: '/bin/sh -i; echo BACK$((7+6))\r' })
-    await until(async () =>
-      Buffer.from((await api('poll', { id })).bytes)
-        .toString()
-        .includes('/bin/sh -i'),
-    )
+    // Wait for the nested shell's prompt, not the echo of its launch command.
+    await api('input', { id, text: "PS1='INNER'$((4+3)) /bin/sh -i; echo BACK$((7+6))\r" })
+    await page.locator('.pane.selected .xterm-rows').filter({ hasText: 'INNER7' }).waitFor()
     await page.keyboard.press('Control+d')
     await until(async () =>
       Buffer.from((await api('poll', { id })).bytes)
@@ -1023,13 +1021,19 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     )
     assert.equal(await page.locator('.pane').count(), 3)
     await page.keyboard.press('Control+d')
-    // The restored pane is read-only until its saved bytes have been rendered.
-    for (const count of [2, 1]) {
+    for (const [count, expected] of [
+      [2, original],
+      [1, other],
+    ]) {
       await until(async () => (await page.locator('.pane').count()) === count)
       const pane = page.locator('.pane.selected')
-      await pane.locator('.xterm-rows').filter({ hasText: 'RESUMED9' }).waitFor()
+      assert.equal(await pane.getAttribute('data-pane'), expected)
       await pane.locator('header [role=status]:empty').waitFor({ state: 'attached' })
       await pane.locator('.xterm-helper-textarea:focus').waitFor({ state: 'attached' })
+      // A resize can move RESUMED9 into scrollback. Verify fresh input and output.
+      await page.keyboard.type('echo READY$((6+5))')
+      await page.keyboard.press('Enter')
+      await pane.locator('.xterm-rows').filter({ hasText: 'READY11' }).waitFor()
       await page.keyboard.press('Control+d')
     }
     await page.locator('.terminals').waitFor({ state: 'detached' })
