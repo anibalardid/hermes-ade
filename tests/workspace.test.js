@@ -963,6 +963,11 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
     }
     await page.unroute('**/v1', race)
     assert.equal((await leftPane.locator('.xterm-rows').textContent()).split('SAVED SCROLLBACK').length, 2)
+    // Force the old readiness marker out of the viewport before resizing and restoring.
+    await api('input', { id: original, text: 'seq 100; echo SCROLLED$((5+5))\r' })
+    const rows = leftPane.locator('.xterm-rows')
+    await rows.filter({ hasText: 'SCROLLED10' }).waitFor()
+    assert.doesNotMatch(await rows.textContent(), /RESUMED9/)
     await leftPane.locator('[data-act=down]').click()
     await page.locator('.split.down').waitFor()
     assert.equal(await page.locator('.split.down > .pane').first().getAttribute('data-pane'), original)
@@ -2137,16 +2142,21 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
       const id = (await api('state')).layout.spaces[p.id].tabs[0].chat
       const chat = async () => (await api('state')).chats[id]
       await page.fill('#prompt', 'Wait for permission')
-      // A refresh can replace the SVG between resolving a locator and reading its style.
-      await page.locator('[data-act=send] svg').waitFor()
-      assert.equal(
-        await page.evaluate(() => {
-          const icon = document.querySelector('[data-act=send] svg')
-          return getComputedStyle(icon).pointerEvents
-        }),
-        'none',
-      )
+      // Simulate an icon refresh between pointerdown and click. The button must keep the click.
+      await page.locator('[data-act=send]').evaluate((button) => {
+        button.addEventListener(
+          'pointerdown',
+          (event) => {
+            const icon = button.querySelector('svg')
+            const replacement = icon.cloneNode(true)
+            icon.replaceWith(replacement)
+            window.sendTarget = event.target === button && getComputedStyle(replacement).pointerEvents
+          },
+          { once: true },
+        )
+      })
       await click('send')
+      assert.equal(await page.evaluate(() => window.sendTarget), 'none')
       await page.locator('[data-act=reply]').waitFor()
       await until(() => page.evaluate(() => window.nativeEvents.includes('tray:[1,0,0]')))
       const add = async (text) => {
