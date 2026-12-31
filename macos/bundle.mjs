@@ -59,6 +59,10 @@ for (const path of [alerts, `${dest}/dictate`, app])
   execFileSync('codesign', ['--force', '--sign', '-', path], { stdio: 'inherit' })
 execFileSync('codesign', ['--verify', '--strict', '--deep', app], { stdio: 'inherit' })
 execFileSync(`${dest}/dictate`, ['--check'])
+if (process.argv.includes('--check')) {
+  rmSync(stage, { recursive: true })
+  process.exit(0)
+}
 const old = `${stage}/previous.app`
 if (existsSync(target)) {
   if (!existsSync(`${target}/Contents/MacOS/hermes-ade`)) throw Error(`Unexpected bundle: ${target}`)

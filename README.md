@@ -151,16 +151,24 @@ The phone uses the desktop’s layout and processes. Concurrent changes to a lay
 
 ## Verification and boundaries
 
+On macOS, run the full check against your working directory:
+
 ```sh
-npx playwright install chromium
-npm test
-cargo test
-python3 -B -W error::ResourceWarning -m unittest discover -s tests -p 'test_*.py'
+npm ci
+npm run verify
 ```
 
-The suite creates temporary projects and a temporary service, runs real Git and shell operations, and uses a deterministic ACP peer for approvals. `ADE_REAL_HERMES=1 npm test` also creates an empty session in the local default Hermes profile, reads its options, lists sessions and reconnects after a service restart. It sends no prompts to a provider.
+This checks formatting, builds the UI and service, runs Rust and Python tests, runs all browser tests in Chromium and WebKit, then builds and verifies a signed temporary app. Your installed app and running service stay in place. The first run may download browsers and dependencies. If `cargo fmt` is missing, run `rustup component add rustfmt`.
 
-For WebKit coverage, run `npx playwright install webkit` and `ADE_WEBKIT=1 npm test`.
+**Before pushing:** Enable the [pre-push hook](.githooks/pre-push) once per clone. If you already use Git hooks, see [Contributing](CONTRIBUTING.md) first.
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+Each push checks the outgoing commit in a temporary directory with locked dependencies. Uncommitted changes stay out of the check. A failure stops the push. Allow several minutes for a clean build. To run the same checks on another Mac, choose **Actions → macOS checks → Run workflow** on GitHub. Pushes and pull requests do not start automatic runs.
+
+For a quicker browser run, use `npm test` (Chromium) or `ADE_WEBKIT=1 npm test` (WebKit). The suite creates temporary projects and a temporary service and runs real Git and shell operations. `ADE_REAL_HERMES=1 npm test` also creates an empty session in the local default Hermes profile, reads its options, lists sessions and reconnects after a service restart. It sends no prompts to a provider.
 
 The default suite covers settings, keyboard shortcuts, tab menus, worktrees, file search, Git review, terminal and chat recovery, rich messages, approvals and queue persistence. SSH uses a local stand-in; the phone-sized browser uses an isolated proxy. A test ACP peer exercises progress and approval without a paid model request. Dictation tests simulate browser and native speech events. Verify microphone permissions and live transcription separately on each platform.
 

@@ -17,7 +17,8 @@
     "start": "npm run build && cargo build --bins && cargo run --bin hermes-ade",
     "bundle": "npm run build && cargo build --locked --release --bins && node macos/bundle.mjs",
     "pretest": "npm run build && cargo build --bins --quiet",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "verify": "bash scripts/verify.sh"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

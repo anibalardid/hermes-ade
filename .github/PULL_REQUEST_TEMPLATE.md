@@ -27,9 +27,7 @@ Commands you ran and what they returned. The macOS version and the install type
 -->
 
 ```sh
-npm run build
-npm test
-cargo test
+npm run verify
 ```
 
 ## Screenshots
@@ -41,8 +39,7 @@ Write "not visible" for backend-only changes. -->
 
 - [ ] The linked issue exists and, for a feature or refactor, is labelled `accepted`.
 - [ ] The diff is one concern: no reformatting, no unrelated renames, no bundled dependency bumps.
-- [ ] `npm run build`, `npm test` and `cargo test` pass on macOS.
-- [ ] `cargo fmt --check` and `npx prettier --check 'ui/**/*.{js,css,html}'` pass.
+- [ ] `npm run verify` passes on macOS, including Chromium, WebKit and bundle verification.
 - [ ] Behaviour changes update `README.md` and, when the contract moves, `docs/specification.md`.
 - [ ] New user-visible strings go through `L(en, es)`, in English and Spanish.
 - [ ] Any change to the persisted state shape bumps `VERSION` in `src/lib.rs` and includes a migration.

@@ -50,9 +50,11 @@ def save(path, expected, text):
 
 
 def git(root, *args, allowed=(0,)):
+    # A pre-push hook can run the full test suite and build a release.
+    timeout = 1800 if args[0] == "push" else 45
     result = subprocess.run(
         ["git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args],
-        cwd=root, capture_output=True, timeout=45, stdin=subprocess.DEVNULL,
+        cwd=root, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
         env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
     )
     require(result.returncode in allowed, result.stderr.decode(errors="replace")[:1200] or "Git failed")

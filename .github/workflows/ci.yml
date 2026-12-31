@@ -1,10 +1,7 @@
 name: macOS checks
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,16 +19,4 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: npm ci
-      - run: npx prettier --check 'ui/**/*.{js,css,html}' 'tests/*.test.js'
-      - run: cargo fmt --check
-      - run: npm run build
-      - run: cargo test --locked
-      - run: python3 -B -W error::ResourceWarning -m unittest discover -s tests -p 'test_*.py'
-      - run: cargo build --locked --bins
-      - run: npx playwright install chromium webkit
-      - name: Chromium
-        run: node --test tests/*.test.js
-      - name: WebKit
-        run: ADE_WEBKIT=1 node --test tests/*.test.js
-      - name: Build and verify the local app bundle
-        run: npm run bundle
+      - run: npm run verify

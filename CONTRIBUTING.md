@@ -70,10 +70,25 @@ npm start              # build and run the debug desktop
 ./build.sh             # signed local bundle, replaces Hermes ADE.app
 ```
 
-`npm test` builds both binaries and runs the Playwright suite against a real
-service in a temporary `ADE_HOME`, with a deterministic ACP peer instead of a
-model. `cargo test` covers the Rust unit tests. Optional passes:
-`ADE_WEBKIT=1 npm test` for WebKit instead of Chromium, and
+### Local checks
+
+Run `npm run verify` for formatting, the full test suite and a temporary signed
+macOS build. GitHub's manual **macOS checks** workflow uses this same command.
+Enable the pre-push check once in a trusted clone:
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+This selects the repository's hook directory. If you already have hooks,
+call `.githooks/pre-push` from your existing pre-push hook, forwarding its
+arguments and standard input and propagating failures. The hook verifies each
+distinct outgoing commit tip in a clean snapshot, skips deletions and blocks
+the push on failure. Run `npm run verify` directly to check uncommitted work.
+
+`npm test` builds both binaries and runs the Chromium suite against a real
+service in a temporary `ADE_HOME`, with a deterministic ACP peer.
+Use `ADE_WEBKIT=1 npm test` for WebKit and
 `ADE_REAL_HERMES=1 npm test` to touch the local Hermes install without sending a
 prompt.
 
@@ -124,18 +139,15 @@ prompt.
 A PR is ready when all of this is true, and the PR template asks you to confirm
 it:
 
-1. `npm run build`, `npm test`, `ADE_WEBKIT=1 npm test`, `cargo test --locked`
-   and `python3 -B -m unittest discover -s tests -p 'test_proxy_activity.py'`
-   pass locally on macOS. Install both browsers with `npx playwright install chromium webkit`.
-2. `cargo fmt --check` and `npx prettier --check 'ui/**/*.{js,css,html}'` pass.
-3. Behaviour changes update `README.md` and, when the contract moves,
+1. `npm run verify` passes locally on macOS.
+2. Behaviour changes update `README.md` and, when the contract moves,
    `docs/specification.md`.
-4. User-visible changes are in English and Spanish.
-5. No new file lands in Git that belongs in `.gitignore` (`dist/`, `target/`,
+3. User-visible changes are in English and Spanish.
+4. No new file lands in Git that belongs in `.gitignore` (`dist/`, `target/`,
    `node_modules/`, `.env*`, `Hermes ADE.app/`).
-6. No secret, real workspace state or personal path in the diff, the screenshots
+5. No secret, real workspace state or personal path in the diff, the screenshots
    or the test fixtures.
-7. The linked issue says what was done and how you verified it, with the macOS
+6. The linked issue says what was done and how you verified it, with the macOS
    version you tested on.
 
 ## Commits and review

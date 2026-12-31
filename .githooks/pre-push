@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# A desktop Git client may not inherit the login shell's tool paths.
+export PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+
+verify_commit() (
+  # Keep this in the subshell: Bash drops function locals before EXIT on failure.
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/hermes-verify.XXXXXXXX")
+  trap 'rm -rf -- "$dir"' EXIT
+  git archive --format=tar "$1" | tar -xf - -C "$dir"
+  # Tests create their own repositories. Keep the outer Git environment out of them.
+  unset $(git rev-parse --local-env-vars)
+  cd "$dir"
+  npm ci --prefer-offline --no-audit --no-fund
+  npm run verify
+)
+
+checked=' '
+while read -r ref oid remote_ref remote_oid; do
+  [[ "$ref" != '(delete)' ]] || continue
+  commit=$(git rev-parse --verify "$oid^{commit}")
+  [[ "$checked" != *" $commit "* ]] || continue
+  printf '\n==> Verifying %s for %s\n' "$commit" "$remote_ref" >&2
+  verify_commit "$commit" </dev/null
+  checked+="$commit "
+done
