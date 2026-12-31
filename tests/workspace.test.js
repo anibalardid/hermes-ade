@@ -2137,8 +2137,13 @@ exec python3 -u '${process.cwd().replaceAll("'", "'\\''")}/tests/agent.py'
       const id = (await api('state')).layout.spaces[p.id].tabs[0].chat
       const chat = async () => (await api('state')).chats[id]
       await page.fill('#prompt', 'Wait for permission')
+      // A refresh can replace the SVG between resolving a locator and reading its style.
+      await page.locator('[data-act=send] svg').waitFor()
       assert.equal(
-        await page.locator('[data-act=send] svg').evaluate((el) => getComputedStyle(el).pointerEvents),
+        await page.evaluate(() => {
+          const icon = document.querySelector('[data-act=send] svg')
+          return getComputedStyle(icon).pointerEvents
+        }),
         'none',
       )
       await click('send')
